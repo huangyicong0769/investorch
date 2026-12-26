@@ -109,14 +109,16 @@ async def test_cancelling_a_writer_cannot_release_the_next_mutation_early(tmp_pa
         await asyncio.sleep(0)
         archive = asyncio.create_task(ops.archive(portfolio.id))
         pending.cancel()
-        await asyncio.sleep(0)
-        completed_early = pending.done()
+        # The trace callback holds the first writer before SQLite takes its lock.
+        # Give the archive a chance to finish while that write is still blocked.
+        early, _ = await asyncio.wait((pending, archive), timeout=0.5, return_when=asyncio.FIRST_COMPLETED)
     finally:
         resume.set()
     with pytest.raises(asyncio.CancelledError):
         await pending
     await archive
-    assert not completed_early
+    assert archive not in early, "Archive completed before the accepted write was released"
+    assert pending not in early, "Cancellation returned while the database writer was still active"
     stored = await ops.get(portfolio.id)
     assert stored.status is io.PortfolioStatus.ARCHIVED
     if operation == "rename":
