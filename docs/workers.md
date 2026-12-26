@@ -33,11 +33,16 @@ the active jobs. Neither candidate adds a runtime dependency.
 ## Entry point and engine settings
 
 The service resolves the Core settings and copies the entry point to
-`strategy.py` when accepting a request. It records the original arguments
-under `request.json` → `submitted`. The resolved cash and simulation
-parameters appear separately in that document. The chosen interpreter
-also stays with the accepted job. A later setting change affects new
-submissions. Live concurrency limits apply to all future starts.
+`strategy.py` when accepting a request. The chosen interpreter stays with
+the accepted job. A later setting change affects new submissions. Live
+concurrency limits apply to all future starts.
+
+`request.json` records the original arguments under `submitted`.
+`submitted.parameters` contains only the override keys supplied by the
+caller, including explicit `null` values. An empty object stays `{}`.
+Omitting the entire object records `null`. In the resolved `runtime`,
+omitted and null fields both inherit the configured value. The resolved
+cash appears in `initial_cash`.
 
 RQAlpha 6.4.2 ordinarily opens the entry for configuration and again for
 execution. The Worker supplies the same verified bytes to both stages.

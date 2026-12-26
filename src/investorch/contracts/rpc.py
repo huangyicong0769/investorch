@@ -155,6 +155,10 @@ class Submit(Request):
     benchmark: str | None = None
     parameters: BacktestOverrides | None = None
 
+    def to_payload(self) -> dict:
+        """Preserve explicit null overrides and leave omitted keys out of the submission."""
+        return self.model_dump(mode="json", exclude_unset=True)
+
 
 class Run(Request):
     run_id: str

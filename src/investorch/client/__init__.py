@@ -148,7 +148,7 @@ class Backtests(_Group):
             benchmark=benchmark,
             parameters=parameters,
         )
-        return self._call("submit", **request.model_dump(mode="json"))
+        return self._call("submit", **request.to_payload())
 
     def run(
         self,
@@ -289,7 +289,7 @@ class AsyncBacktests(_Group):
             benchmark=benchmark,
             parameters=parameters,
         )
-        return await self._call("submit", **request.model_dump(mode="json"))
+        return await self._call("submit", **request.to_payload())
 
     async def run(
         self,

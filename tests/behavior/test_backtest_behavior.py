@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from investorch.api import BacktestDataError, Client, CoreConfig, init_core
+from investorch.api import AsyncClient, BacktestDataError, BacktestOverrides, Client, CoreConfig, init_core
 
 _DATES = "2025-01-06", "2025-01-10"
 _RUN = "run", "fixture.py", "--start", _DATES[0], "--end", _DATES[1], "--initial-cash", "100000"
@@ -89,7 +89,8 @@ def test_reference_fills_fees_positions_and_one_run_overrides(native):
     configured = native.settings.snapshot().public()
     before = config.root_config_path.read_bytes()
     overrides = {"stock_min_commission": 0, "stock_commission_multiplier": 0, "pit_tax": False, "slippage": 0.001}
-    Path("variant.json").write_text(json.dumps({**overrides, "volume_limit": None}), encoding="utf-8")
+    supplied = {**overrides, "volume_limit": None}
+    Path("variant.json").write_text(json.dumps(supplied), encoding="utf-8")
     variant = _cli(native, *_RUN, "--benchmark", "000001.XSHG", "--parameters", "variant.json")
     assert variant["runtime"] == {**default["runtime"], **inherited, **overrides}
     assert config.root_config_path.read_bytes() == before
@@ -97,9 +98,9 @@ def test_reference_fills_fees_positions_and_one_run_overrides(native):
     assert "benchmark_portfolio" not in default["artifacts"]
     assert variant["summary"]["benchmark"] == "000001.XSHG"
     assert len(_read_rows(workspace / variant["artifacts"]["benchmark_portfolio"])) == 5
-    for result, prices, costs, balance in [
-        (default, ["10.2", "10.5"], ["5.0", "5.525"], 100019.475),
-        (variant, ["10.2102", "10.4895"], ["0.0", "0.524475"], 100027.405525),
+    for result, submitted, prices, costs, balance in [
+        (default, None, ["10.2", "10.5"], ["5.0", "5.525"], 100019.475),
+        (variant, supplied, ["10.2102", "10.4895"], ["0.0", "0.524475"], 100027.405525),
     ]:
         assert result["diagnostics"]["status"] == "completed"
         assert result["summary"]["strategy_file"] == "fixture.py"
@@ -107,6 +108,7 @@ def test_reference_fills_fees_positions_and_one_run_overrides(native):
         paths = {key: workspace / path for key, path in result["artifacts"].items()}
         assert paths["strategy"].read_bytes() == original
         request = json.loads(paths["request"].read_text(encoding="utf-8"))
+        assert request["submitted"]["parameters"] == submitted
         assert result["engine_version"] and request["engine_version"] == result["engine_version"]
         assert request["runtime"] == result["runtime"]
         observed = result["engine_runtime"]
@@ -136,6 +138,14 @@ def test_reference_fills_fees_positions_and_one_run_overrides(native):
             ("2025-01-08", "100.0"),
         ]
         assert _cli(native, "show", result["run_id"]) == {**result, "request": request}
+
+
+@pytest.mark.parametrize("supplied", [{"slippage": 0.001, "volume_limit": None}, {}], ids=["explicit-null", "empty"])
+async def test_async_submission_preserves_supplied_override_keys(native, supplied):
+    backtests = AsyncClient(native.root).backtests
+    accepted = await backtests.submit("fixture.py", *_DATES, parameters=BacktestOverrides(**supplied))
+    saved = await backtests.show(accepted["run_id"])
+    assert saved["request"]["submitted"]["parameters"] == supplied
 
 
 def test_inspection_distinguishes_missing_symbols_and_conversion_references(native):
@@ -350,8 +360,6 @@ def test_cli_returns_the_original_commission_error_and_saved_diagnostics(native)
 
 
 def test_engine_runtime_reports_the_registered_fee_model_and_resets_each_run(native):
-    from investorch.api import BacktestOverrides
-
     config = Path(".rqalpha/mod_config.yml")
     for minimum in (5, 17, 5):
         contents = (
