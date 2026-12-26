@@ -258,10 +258,17 @@ async def test_receipts_roundtrip_attribution_and_unknown_costs(config):
     now = datetime.now(UTC)
     broker = api.Broker("b", "local", "Local", now, now)
     account = api.BrokerAccount("a", "b", "external", "test", "stock", now, now)
+    other = api.BrokerAccount("second", "other", "external-2", "another", "stock", now, now)
     ops.create_broker(broker)
+    await remote.create_broker(api.Broker("other", "local", "Other", now, now))
     await remote.create_broker_account(account)
+    ops.create_broker_account(other)
     assert await remote.get_broker("b") == broker
+    assert sorted(item.broker_id for item in await remote.list_brokers()) == ["b", "other"]
+    assert ops.get_broker_account("second") == other
+    assert sorted(item.broker_account_id for item in ops.list_broker_accounts()) == ["a", "second"]
     assert ops.list_broker_accounts(broker_id="b") == [account]
+    assert await remote.list_broker_accounts(broker_id="other") == [other]
     a, b = [ops.create(name=name, base_currency="CNY") for name in ("Alpha", "Beta")]
     stock = api.InstrumentId("600000", "SH")
     unknown = api.InstrumentId("600001", "SH")
@@ -286,6 +293,8 @@ async def test_receipts_roundtrip_attribution_and_unknown_costs(config):
     assert projected.aggregate.holdings[stock].exact_cost == Fraction(2, 3)
     assert projected.aggregate.holdings[unknown].total_cost is None
     assert ops.get_account_state(a.id, None) == projected.accounts[None]
+    assert projected.accounts[None].holdings[stock].quantity == Decimal(2)
+    assert ops.get_account_state(a.id, account.broker_account_id) == api.PortfolioAccountState(a.id, "a", {}, {})
     with pytest.raises(ValueError):
         ops.record_cash_flow(a.id, amount=Decimal(10), source="test", effective_at=datetime(2025, 1, 1))
     assert len(ops.list_ledger(a.id)) == 3

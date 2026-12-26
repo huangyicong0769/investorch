@@ -246,6 +246,12 @@ async def test_account_locations_and_conflict(tmp_path):
         await ops.record_cash_flow(portfolio.id, amount=Decimal("5"), source="test")
     assert len(await ops.list_ledger(portfolio.id)) == 3
     assert storage.get_portfolio_state_with_attribution(db, portfolio.id).aggregate.cash == {"CNY": Decimal("-15")}
+    projected = await ops.get_state_with_attribution(portfolio.id)
+    assert set(projected.accounts) == {"a", "b"}
+    for account, balance in (("a", "-5"), ("b", "-10")):
+        state = await ops.get_account_state(portfolio.id, account)
+        assert state == io.PortfolioAccountState(portfolio.id, account, {}, {"CNY": Decimal(balance)})
+        assert projected.accounts[account] == state
 
 
 async def test_open_handle_does_not_reinitialize_a_deleted_database(tmp_path):
