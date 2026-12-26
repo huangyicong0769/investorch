@@ -344,8 +344,12 @@ async def test_busy_rejection_and_explicit_shutdown_modes(config, restart, force
             client.portfolios.list()
         (config.workspace_dir / "release").touch()
     result = await retiring
+    # A backtest query below can start a stopped service. Probe discovery first.
+    observed = client.service.status()
     if restart:
-        assert result["state"] == "running" and result["service"]["pid"] != before["pid"]
+        assert observed["state"] == result["state"] == "running"
+        assert observed["service"] == result["service"]
+        assert observed["service"]["pid"] != before["pid"]
     else:
-        assert result["state"] == "stopped"
+        assert observed["state"] == result["state"] == "stopped"
     assert {client.backtests.status(run)["status"] for run in jobs} == ({"CANCELLED"} if force else {"SUCCEEDED"})
