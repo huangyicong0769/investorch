@@ -168,7 +168,8 @@ async def test_entry_snapshot_uses_resolved_defaults_and_current_sibling_depende
     assert initial_cash != config["backtest.default_initial_cash"]
     slippage = 0.001
     assert slippage != config["backtest.slippage"]
-    config = _update(config, default_initial_cash=initial_cash, slippage=slippage)
+    # Different values make swapped price and volume limits visible in the engine.
+    config = _update(config, default_initial_cash=initial_cash, slippage=slippage, price_limit=True, volume_limit=False)
     manager = TaskManager(config)
     workspace = config.workspace_dir
     entry = workspace / "research" / "original.py"
@@ -215,6 +216,8 @@ async def test_entry_snapshot_uses_resolved_defaults_and_current_sibling_depende
     assert saved["request"]["initial_cash"] == initial_cash
     assert saved["request"]["runtime"]["slippage"] == slippage
     assert saved["engine_runtime"]["config"]["slippage"] == slippage
+    assert saved["engine_runtime"]["config"]["price_limit"] is True
+    assert saved["engine_runtime"]["config"]["volume_limit"] is False
     assert saved["summary"]["STOCK"] == initial_cash
     assert saved["summary"]["strategy_file"] == "research/original.py"
     assert saved["summary"]["strategy_name"] == "original"
