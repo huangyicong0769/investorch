@@ -83,6 +83,31 @@ def doctor_checks(root: str | Path | None = None, upgrade: bool = False) -> list
         add("filesystem", "error" if bad else "ok", "Local directory accessibility", inaccessible=bad)
         _portfolio(config.portfolio_db, add)
         _dependencies(config, add)
+    if config is not None:
+        from investorch.client.transport import status as service_status
+
+        status_data = service_status(directory)
+        state = status_data["state"]
+        queue = status_data["queue"]
+        worker = queue["worker"] if queue else None
+        add(
+            "service",
+            "warning" if state in {"version_mismatch", "unreachable"} else "ok",
+            f"Local Core service: {state}",
+            status_data.get("reason", ""),
+            "Check service status and plan a safe restart." if state == "version_mismatch" else "",
+            **{k: v for k, v in status_data.items() if k != "code"},
+        )
+        add(
+            "worker",
+            "ok" if worker else "unprobed",
+            "Last observed Worker" if worker else "Worker has not been observed",
+            "Check the run-specific Worker record for the actual Python and RQAlpha versions.",
+            configured=config["backtest.python_executable"],
+            observed=worker,
+            max_workers=config["backtest.max_workers"],
+            max_pending=config["backtest.max_pending"],
+        )
     if upgrade:
         status = doctor_exit_code(checks)
         add(

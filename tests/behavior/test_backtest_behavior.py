@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from investorch.api import BacktestDataError, init_core, open_core
+from investorch.api import BacktestDataError, Client, CoreConfig, init_core
 
 _DATES = "2025-01-06", "2025-01-10"
 _RUN = "run", "fixture.py", "--start", _DATES[0], "--end", _DATES[1], "--initial-cash", "100000"
@@ -40,21 +40,22 @@ def core(tmp_path, tmp_path_factory, monkeypatch):
     config_dir = tmp_path / ".rqalpha"
     config_dir.mkdir()
     (config_dir / "config.yml").write_text("base:\n  rqdatac_uri: disabled\n", encoding="utf-8")
-    return init_core(root=tmp_path / "instance", workspace="research")
+    config = init_core(root=tmp_path / "instance", workspace="research")
+    return Client(config.root)
 
 
 @pytest.fixture
 def native(core):
     from tests.support.synthetic_bundle import STRATEGY, write_synthetic_bundle
 
-    write_synthetic_bundle(core.config.rqalpha_bundle_dir)
-    (core.config.workspace_dir / "fixture.py").write_text(STRATEGY, encoding="utf-8")
+    write_synthetic_bundle(CoreConfig.load(core.root).rqalpha_bundle_dir)
+    (CoreConfig.load(core.root).workspace_dir / "fixture.py").write_text(STRATEGY, encoding="utf-8")
     return core
 
 
 def _cli(core, *args, status=0, stdin=None):
     result = subprocess.run(
-        [sys.executable, "-m", "investorch", "backtest", *args, "--json", "--root", str(core.config.root)],
+        [sys.executable, "-m", "investorch", "backtest", *args, "--json", "--root", str(core.root)],
         capture_output=True,
         input=stdin,
         text=True,
@@ -73,16 +74,16 @@ def _read_rows(path):
 
 
 def test_reference_fills_fees_positions_and_one_run_overrides(native):
-    workspace = native.config.workspace_dir
+    workspace = CoreConfig.load(native.root).workspace_dir
     original = (workspace / "fixture.py").read_bytes()
-    before = native.config.root_config_path.read_bytes()
+    before = CoreConfig.load(native.root).root_config_path.read_bytes()
     default = native.backtests.run("fixture.py", *_DATES, initial_cash=100000)
     overrides = {"stock_min_commission": 0, "stock_commission_multiplier": 0, "pit_tax": False, "slippage": 0.001}
     Path("variant.json").write_text(json.dumps({**overrides, "volume_limit": None}), encoding="utf-8")
     variant = _cli(native, *_RUN, "--benchmark", "000001.XSHG", "--parameters", "variant.json")
     assert default["runtime"] == _DEFAULTS
     assert variant["runtime"] == {**_DEFAULTS, **overrides}
-    assert native.config.root_config_path.read_bytes() == before
+    assert CoreConfig.load(native.root).root_config_path.read_bytes() == before
     assert "benchmark_portfolio" not in default["artifacts"]
     assert variant["summary"]["benchmark"] == "000001.XSHG"
     assert len(_read_rows(workspace / variant["artifacts"]["benchmark_portfolio"])) == 5
@@ -127,7 +128,7 @@ def test_reference_fills_fees_positions_and_one_run_overrides(native):
 
 def test_inspection_distinguishes_missing_symbols_and_conversion_references(native):
     transformation = {"successor": "600000.XSHG", "share_conversion_ratio": 2}
-    (native.config.rqalpha_bundle_dir / "share_transformation.json").write_text(
+    (CoreConfig.load(native.root).rqalpha_bundle_dir / "share_transformation.json").write_text(
         json.dumps({"123456.XSHG": transformation}), encoding="utf-8"
     )
     assert native.backtests.inspect()["stock_data"] == {
@@ -150,11 +151,11 @@ def test_inspection_distinguishes_missing_symbols_and_conversion_references(nati
 
 def test_missing_bundle_preserves_reopenable_failure_without_downloading(core):
     core.settings.update_many({"backtest.artifact_dir": "output/runs"})
-    workspace = core.config.workspace_dir
+    workspace = CoreConfig.load(core.root).workspace_dir
     (workspace / "fixture.py").write_text("def init(context): pass\n", encoding="utf-8")
     error = _cli(core, *_RUN, status=5)
     assert error["code"] == "BACKTEST_DATA_MISSING" and not error["retryable"]
-    assert not core.config.rqalpha_bundle_dir.exists()
+    assert not CoreConfig.load(core.root).rqalpha_bundle_dir.exists()
     details = error["details"]
     assert details["artifacts"]["result_dir"] == f"output/runs/{details['run_id']}"
     assert set(details["artifacts"]) == {"result_dir", "request", "strategy", "execution_log", "diagnostics"}
@@ -165,7 +166,7 @@ def test_missing_bundle_preserves_reopenable_failure_without_downloading(core):
 
 
 def test_inputs_rejected_before_allocation_and_strategy_files_stay_in_workspace(core):
-    workspace = core.config.workspace_dir
+    workspace = CoreConfig.load(core.root).workspace_dir
     outside = Path.cwd() / "outside.py"
     outside.write_text("raise AssertionError('do-not-echo')", encoding="utf-8")
     (workspace / "link.py").symlink_to(outside)
@@ -183,12 +184,12 @@ def test_inputs_rejected_before_allocation_and_strategy_files_stay_in_workspace(
         core.backtests.run("fixture.py", "20250106", _DATES[1])
     error = _cli(core, *_RUN, "--parameters", "-", status=2, stdin='{"do-not-echo": true}')
     assert error["code"] == "BACKTEST_PARAMETERS_INVALID"
-    assert not core.config.backtest_artifact_dir.exists()
+    assert not CoreConfig.load(core.root).backtest_artifact_dir.exists()
 
 
 def test_reopen_legacy_result_without_loading_strategy_or_following_links(core):
     run_id = "abcdef01" * 4
-    folder = core.config.backtest_artifact_dir / run_id
+    folder = CoreConfig.load(core.root).backtest_artifact_dir / run_id
     folder.mkdir(parents=True)
     data = {"run_id": run_id, "engine": "rqalpha", "engine_version": "archived", "runtime": _DEFAULTS}
     (folder / "request.json").write_text(json.dumps(data), encoding="utf-8")
@@ -214,7 +215,7 @@ def test_reopen_legacy_result_without_loading_strategy_or_following_links(core):
 
 def test_strategy_output_does_not_break_json_or_expose_frame_locals(native):
     native.settings.update_many({"backtest.max_log_preview_chars": 128})
-    workspace = native.config.workspace_dir
+    workspace = CoreConfig.load(native.root).workspace_dir
     strategy = workspace / "fixture.py"
     strategy.write_text(
         "import ctypes, sys, os\ndef init(context):\n"
@@ -246,7 +247,7 @@ def test_strategy_output_does_not_break_json_or_expose_frame_locals(native):
     assert saved["engine_runtime"]["stock_cost"]["min_commission"] == 5
     assert saved["artifacts"] == error["details"]["artifacts"]
     plain = subprocess.run(
-        [sys.executable, "-m", "investorch", "backtest", *_RUN, "--root", str(native.config.root)],
+        [sys.executable, "-m", "investorch", "backtest", *_RUN, "--root", str(native.root)],
         capture_output=True,
         text=True,
         timeout=120,
@@ -260,15 +261,16 @@ def test_overlay_module_is_loaded_by_rqalpha_and_still_requires_native_data(core
     from tests.support.synthetic_bundle import write_synthetic_bundle
 
     core.settings.update_many({"backtest.use_cnequity": True})
+    core.service.restart()
     with pytest.raises(BacktestDataError, match="overlay"):
-        open_core(root=core.config.root).backtests.inspect()
-    (core.config.workspace_dir / "fixture.py").write_text("def init(context): pass\n", encoding="utf-8")
+        core.backtests.inspect()
+    (CoreConfig.load(core.root).workspace_dir / "fixture.py").write_text("def init(context): pass\n", encoding="utf-8")
     assert _cli(core, *_RUN, status=5)["code"] == "BACKTEST_DATA_MISSING"
-    write_synthetic_bundle(core.config.rqalpha_bundle_dir)
+    write_synthetic_bundle(CoreConfig.load(core.root).rqalpha_bundle_dir)
 
     # Use only the optional provider's metadata surface. The real RQAlpha
     # loader must import the configured module and install its data source.
-    external = Path.cwd() / "cnequity"
+    external = core.settings.snapshot().workspace_dir / "cnequity"
     external.mkdir()
     (external / "__init__.py").touch()
     (external / "config.py").write_text(
@@ -290,12 +292,14 @@ def test_overlay_module_is_loaded_by_rqalpha_and_still_requires_native_data(core
         "def load(*args, **kwargs): raise AssertionError('A cash-only run needs no stock data')\n",
         encoding="utf-8",
     )
-    path = core.config.cnequity_config_path
+    path = CoreConfig.load(core.root).cnequity_config_path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.touch()
     result = _cli(core, *_RUN)
     assert result["diagnostics"]["status"] == "completed"
-    assert set(Path("loads").read_text(encoding="utf-8").splitlines()) == {str(path)}
+    assert set((core.settings.snapshot().workspace_dir / "loads").read_text(encoding="utf-8").splitlines()) == {
+        str(path)
+    }
     assert core.backtests.show(result["run_id"])["request"]["data_source"] == "cnequity_overlay"
 
 
@@ -365,7 +369,7 @@ def test_engine_runtime_reports_the_registered_fee_model_and_resets_each_run(nat
             assert observed["etf_cost"]["bond"]["min_commission"] == 2
             assert result["diagnostics"]["warning_count"] >= 1
             assert "cn_stock_min_commission" in result["diagnostics"]["preview"]
-        fills = _read_rows(native.config.workspace_dir / result["artifacts"]["trades"])
+        fills = _read_rows(CoreConfig.load(native.root).workspace_dir / result["artifacts"]["trades"])
         assert [float(row["transaction_cost"]) for row in fills] == [minimum, minimum + 0.525]
         saved = native.backtests.show(result["run_id"])
         assert saved["engine_runtime"] == observed

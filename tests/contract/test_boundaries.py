@@ -23,10 +23,11 @@ def modules(path):
 def test_source_import_boundaries():
     for source in SRC.rglob("*.py"):
         names = set(modules(source))
-        assert not {name.split(".")[0] for name in names} & CLIENTS, source
+        allowed = {"fastapi", "uvicorn"} if source.parent == SRC / "service" else set()
+        assert not {name.split(".")[0] for name in names} & (CLIENTS - allowed), source
         if source.parent == SRC / "cli":
             assert not {"investorch.portfolio.storage", "investorch.portfolio.ledger"} & names, source
-        if source.name in {"domain.py", "ledger.py", "basis.py"}:
+        if source.parent == SRC / "portfolio" and source.name in {"domain.py", "ledger.py", "basis.py"}:
             assert not names - {
                 "__future__",
                 "json",
@@ -43,7 +44,9 @@ def test_source_import_boundaries():
                 "investorch.portfolio.domain",
             }, source
         if source.parent != SRC / "cli" and source.name != "__main__.py":
-            assert not {name for name in names if name.startswith("investorch.cli")}, source
+            assert not {name for name in names if name == "investorch.cli" or name.startswith("investorch.cli.")}, (
+                source
+            )
 
 
 @pytest.mark.parametrize(

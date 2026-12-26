@@ -36,6 +36,9 @@ def check_package() -> str:
         "investorch": "investorch.cli:entrypoint"
     }
     assert {re.split(r"[<=>!~; ]", item, maxsplit=1)[0].lower() for item in package.requires or []} == {
+        "fastapi",
+        "httpx",
+        "uvicorn",
         "logbook",
         "numpy",
         "pydantic",
@@ -44,8 +47,7 @@ def check_package() -> str:
         "tomlkit",
     }
     assert not any(
-        importlib.util.find_spec(name)
-        for name in ("agents", "openai", "fastapi", "textual", "investorch_harness", "cnequity")
+        importlib.util.find_spec(name) for name in ("agents", "openai", "textual", "investorch_harness", "cnequity")
     )
     assert {"rqalpha", "pandas", "numpy"}.isdisjoint(sys.modules)
     assert all(hasattr(api, key) for key in api.__all__)
@@ -145,6 +147,9 @@ def qualify(directory: Path) -> dict:
         assert moved["states"][identity]["holdings"][0]["total_cost"] == "512.495"
         assert portfolio("ledger", identity)["entries"][-1]["payload"]["transferred_cost"] == "512.495"
     latest = portfolio("ledger", pid, "--limit", "2")
+    service = business("service", "status")
+    assert service["state"] == "running" and service["service"]["pid"] != os.getpid()
+    assert business("service", "stop")["state"] == "stopped"
     output = directory / "business.zip"
     assert json.loads(run("backup", "create", "--output", str(output)))["manifest"]["scope"] == "core"
     assert json.loads(run("backup", "verify", str(output)))["verified"] is True
@@ -152,7 +157,10 @@ def qualify(directory: Path) -> dict:
     assert json.loads(run("backup", "restore", str(output), "--destination", str(recovered)))["restored"]
     assert portfolio("ledger", pid, "--limit", "2", "--root", str(recovered)) == latest
     assert portfolio("show", target, "--root", str(recovered))["state"] == moved["states"][target]
+    assert business("service", "stop", "--root", str(recovered))["state"] == "stopped"
     assert {p.relative_to(root).as_posix() for p in root.rglob("*")} == {
+        ".investorch-service",
+        ".investorch-service/service.log",
         "state",
         "workspace",
         "core.toml",
@@ -166,7 +174,13 @@ def qualify(directory: Path) -> dict:
 def main():
     assert not (Path.cwd() / "pyproject.toml").exists() and not (Path.cwd() / "src").exists()
     with tempfile.TemporaryDirectory(prefix="investorch-smoke-") as temp:
-        print(json.dumps(qualify(Path(temp).resolve()), sort_keys=True))
+        from investorch.api import Client
+
+        try:
+            print(json.dumps(qualify(Path(temp).resolve()), sort_keys=True))
+        finally:
+            for path in Path(temp).rglob(".investorch-service/endpoint.json"):
+                Client(path.parent.parent).service.stop(force=True)
 
 
 if __name__ == "__main__":

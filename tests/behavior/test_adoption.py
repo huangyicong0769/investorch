@@ -67,7 +67,7 @@ def test_legacy_adoption_and_schema_upgrade_are_independent(tmp_path, version, c
     assert config["backtest.stock_t1"] is False and config.portfolio_db == db
     if version < 6:
         with pytest.raises(api.InstanceError):
-            api.open_core(root=root)
+            api.open_instance(root=root)
         if version < 3:
             api.init_core(root=root)
             archive = next((db.parent / "migration-archives").glob("*/*"))
@@ -81,7 +81,8 @@ def test_legacy_adoption_and_schema_upgrade_are_independent(tmp_path, version, c
         assert portfolio_semantic_snapshot(archive / "portfolio.db.bak") == initial
     assert api.migrate_portfolio(db).archive_path is None
     assert portfolio_semantic_snapshot(db) == initial
-    api.open_core(root=root).settings.update_many({"backtest.slippage": 0.005})
+    api.Client(root).settings.update_many({"backtest.slippage": 0.005})
+    api.Client(root).service.stop()
     saved = files(root)
     conflict = api.migrate_instance(root=root)
     assert conflict["status"] == "conflict" and conflict["diff"] == ["backtest.slippage"]

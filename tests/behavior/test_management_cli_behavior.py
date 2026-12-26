@@ -177,7 +177,7 @@ def test_data_uses_child_cwd_and_forwards_all_provider_flags(tmp_path, monkeypat
     if instance != "empty":
         core = init_core(root=root)
         if instance == "invalid-ledger":
-            core.config.portfolio_db.write_bytes(b"unavailable")
+            core.portfolio_db.write_bytes(b"unavailable")
     provider = tmp_path / "cnequity"
     provider.mkdir()
     (provider / "__init__.py").touch()
@@ -192,4 +192,4 @@ def test_data_uses_child_cwd_and_forwards_all_provider_flags(tmp_path, monkeypat
     if instance == "empty":
         assert not list(root.iterdir())
     if instance == "invalid-ledger":
-        assert core.config.portfolio_db.read_bytes() == b"unavailable"
+        assert core.portfolio_db.read_bytes() == b"unavailable"

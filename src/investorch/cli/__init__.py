@@ -22,7 +22,7 @@ from investorch.config import resolve_root
 from investorch.portfolio import LATEST_SCHEMA_VERSION, PortfolioSchemaError, PortfolioStorageError
 
 SCHEMA_VERSION = 1
-CAPABILITIES = ["portfolio", "backtest", "config", "migrate", "doctor", "backup"]
+CAPABILITIES = ["portfolio", "backtest", "config", "migrate", "doctor", "backup", "service", "backtest_tasks"]
 
 
 class Parser(argparse.ArgumentParser):
@@ -63,11 +63,23 @@ def _parser() -> Parser:
         action="store_true",
         help="Start a new ledger when investorch.toml is the only existing file",
     )
+    service = commands.add_parser("service", help="Manage the shared local Core process")
+    lifecycle = service.add_subparsers(dest="action", required=True)
+    lifecycle.add_parser("status", help="Inspect the existing service without starting it")
+    lifecycle.add_parser("start", help="Start or reuse the local service")
+    lifecycle.add_parser("openapi", help="Export the RPC schema without opening the instance")
+    for verb in ("stop", "restart"):
+        flags = lifecycle.add_parser(
+            verb, help=f"{verb.capitalize()} a service with no active tasks"
+        ).add_mutually_exclusive_group()
+        flags.add_argument("--wait", action="store_true", help="Drain accepted backtests first")
+        flags.add_argument("--force", action="store_true", help="Cancel queued and running backtests")
     portfolio.add_commands(commands)
     backtest.add_commands(commands)
     backup.add_commands(commands)
     settings = commands.add_parser("config", help="Inspect or change business defaults")
     actions = settings.add_subparsers(dest="action", required=True)
+    actions.add_parser("reload", help="Validate external changes and apply hot settings")
     actions.add_parser("schema", help="Show types, constraints and defaults")
     actions.add_parser("show", help="Show the effective configuration or a single field").add_argument("key", nargs="?")
     change = actions.add_parser("set", help="Save one validated default in core.toml")
@@ -98,9 +110,11 @@ def _parser() -> Parser:
 
 def _settings(args):
     if args.action == "schema":
-        return api.CoreSettings.schema()
-    core = api.open_core(root=args.root)
-    config = core.config
+        return api.config_schema()
+    core = api.Client(root=args.root)
+    if args.action == "reload":
+        return core.settings.reload()
+    config = core.settings.snapshot()
     if args.action == "show" and args.key is None:
         return {
             "root": str(config.root),
@@ -111,12 +125,26 @@ def _settings(args):
             "rqalpha_bundle_dir": str(config.rqalpha_bundle_dir),
             "backtest_artifact_dir": str(config.backtest_artifact_dir),
             "values": config.public(),
+            "restart_required": _pending(config),
         }
     if args.action == "set":
-        config = core.settings.update_many({args.key: decode_json(args.value_json)})
+        config = core.settings.update_many({args.key: decode_json(args.value_json)}, expected=config)
     elif args.action == "reset":
-        config = core.settings.update_many({}, reset_keys=[args.key])
-    return {"key": args.key, "value": config[args.key]}
+        config = core.settings.update_many({}, reset_keys=[args.key], expected=config)
+    result = {"key": args.key, "value": config[args.key]}
+    if args.action in ("set", "reset"):
+        result["restart_required"] = _pending(core.settings.snapshot())
+    return result
+
+
+def _pending(config):
+    saved = config.saved()
+    return sorted(
+        f"{section}.{name}"
+        for section, values in config.public().items()
+        for name, value in values.items()
+        if saved[f"{section}.{name}"] != value
+    )
 
 
 def _migrate_portfolio(args) -> int:
@@ -128,7 +156,7 @@ def _migrate_portfolio(args) -> int:
             if not config.root_config_path.is_file():
                 raise api.InstanceError("Adopt core.toml first or pass --database PATH.")
             path = config.portfolio_db
-        report = api.migrate_portfolio(path, dry_run=args.dry_run)
+        report = api.migrate_portfolio(path, dry_run=args.dry_run, root=config.root if args.database is None else None)
     except (PortfolioStorageError, sqlite3.Error, OSError, api.ConfigError, api.InstanceError) as exc:
         raise CliError("MIGRATION_FAILED", f"Portfolio migration failed: {exc}", exit_code=1) from exc
     print(json.dumps(asdict(report), indent=2))
@@ -149,20 +177,31 @@ def _commands(args) -> dict:
             raise CliError("ADOPTION_BLOCKED", report["reason"], exit_code=4, details=report)
         return report
     if args.command == "init":
-        core = api.init_core(
+        config = api.init_core(
             root=args.root, workspace=args.workspace, state=args.state, from_config_only=args.from_config_only
         )
         return {
-            "root": str(core.config.root),
-            "config_path": str(core.config.root_config_path),
-            "workspace_dir": str(core.config.workspace_dir),
-            "portfolio_db": str(core.config.portfolio_db),
+            "root": str(config.root),
+            "config_path": str(config.root_config_path),
+            "workspace_dir": str(config.workspace_dir),
+            "portfolio_db": str(config.portfolio_db),
             "portfolio_schema_version": LATEST_SCHEMA_VERSION,
         }
+    if args.command == "service":
+        if args.action == "openapi":
+            from investorch.service.http import create_app
+
+            return create_app().openapi()
+        service = api.Client(root=args.root).service
+        if args.action == "status":
+            return service.status()
+        if args.action == "start":
+            return service.start()
+        return getattr(service, args.action)(wait=args.wait, force=args.force)
     if args.command == "portfolio":
-        return asyncio.run(portfolio.execute(args, api.open_core(root=args.root)))
+        return asyncio.run(portfolio.execute(args, api.AsyncClient(root=args.root)))
     if args.command == "backtest":
-        return backtest.execute(args, api.open_core(root=args.root))
+        return backtest.execute(args, api.Client(root=args.root))
     if args.command == "config":
         return _settings(args)
     raise CliError("USAGE", "Choose a command. Run investorch --help.")
@@ -298,6 +337,8 @@ def _run(argv: list[str]) -> int:
 def _failure(error: Exception) -> CliError:
     if isinstance(error, CliError):
         return error
+    if isinstance(error, api.ServiceError):
+        return CliError(error.code, str(error), exit_code=error.exit_code, details=error.details)
     if isinstance(error, api.ConfigChangedError):
         return CliError("CONFIG_CHANGED", str(error), exit_code=4)
     if isinstance(error, api.ConfigError):
