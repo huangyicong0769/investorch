@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -34,17 +33,6 @@ def check_package() -> str:
     )
     assert {e.name: e.value for e in package.entry_points if e.group == "console_scripts"} == {
         "investorch": "investorch.cli:entrypoint"
-    }
-    assert {re.split(r"[<=>!~; ]", item, maxsplit=1)[0].lower() for item in package.requires or []} == {
-        "fastapi",
-        "httpx",
-        "uvicorn",
-        "logbook",
-        "numpy",
-        "pydantic",
-        "pyyaml",
-        "rqalpha",
-        "tomlkit",
     }
     assert not any(
         importlib.util.find_spec(name) for name in ("agents", "openai", "textual", "investorch_harness", "cnequity")

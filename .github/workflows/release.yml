@@ -65,7 +65,7 @@ jobs:
       - name: Build distributions
         run: uv build --no-sources
       - name: Verify package members, licenses and wheel RECORD
-        run: uv run --no-project python scripts/check_distributions.py
+        run: uv run --no-project scripts/check_distributions.py
 
       - name: Smoke test wheel and source installations
         shell: bash

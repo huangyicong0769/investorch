@@ -15,7 +15,7 @@ uv run --locked pytest
 uv run --no-project python scripts/check_release.py --tag v0.5.0
 OUT="$(mktemp -d)"
 uv build --no-sources --out-dir "$OUT"
-uv run --no-project python scripts/check_distributions.py "$OUT"
+uv run --no-project scripts/check_distributions.py "$OUT"
 cp scripts/package_smoke.py "$OUT/"
 cd "$OUT"
 for dist in "$OUT"/*.whl "$OUT"/*.tar.gz
@@ -24,7 +24,7 @@ do
 done
 ```
 
-Repeat the isolated installs with Python 3.13 and 3.14. `check_distributions.py` compares packaged source bytes and license files, validates each wheel RECORD hash and rejects extra files. The smoke test uses a separate working directory and home. It verifies distribution metadata, lightweight imports, the installed command and the ledger and recovery examples.
+Repeat the isolated installs with Python 3.13 and 3.14. `check_distributions.py` checks the dependency declarations in both package formats against the project's `pyproject.toml`, including version constraints and environment markers. It compares packaged source bytes and license files, validates each wheel RECORD hash and rejects extra files. The smoke test uses a separate working directory and home. It verifies distribution metadata, lightweight imports, the installed command and the ledger and recovery examples.
 
 Record the commit and both artifact digests. Keep user data, market data, secrets and local paths out of public artifacts. Verify each command from an empty working directory with a fresh home. The `CI / Gate` check requires both Python quality checks and package installation checks.
 
