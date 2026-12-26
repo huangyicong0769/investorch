@@ -259,13 +259,13 @@ def migrate_instance(
     if not directory.is_dir():
         raise InstanceError("No legacy root. For a new instance use investorch init.")
     legacy = directory / LEGACY_CONFIG
-    source = read_bytes(legacy)
-    if source is not None and set(directory.iterdir()) == {legacy}:
-        raise InstanceError(
-            "Only investorch.toml is present. Restore missing data or use init --from-config-only for a confirmed new installation."
-        )
-    proposed = _legacy_projection(directory, source, workspace, state)
     with maintenance_lock(directory):
+        source = read_bytes(legacy)
+        if source is not None and set(directory.iterdir()) == {legacy}:
+            raise InstanceError(
+                "Only investorch.toml is present. Restore missing data or use init --from-config-only for a confirmed new installation."
+            )
+        proposed = _legacy_projection(directory, source, workspace, state)
         if read_bytes(legacy) != source:
             raise ConfigError("Legacy configuration changed. Stop all writers and repeat the preflight.")
         existing = CoreConfig.load(directory)

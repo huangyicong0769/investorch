@@ -125,7 +125,7 @@ def _settings(args):
             "rqalpha_bundle_dir": str(config.rqalpha_bundle_dir),
             "backtest_artifact_dir": str(config.backtest_artifact_dir),
             "values": config.public(),
-            "restart_required": _pending(config),
+            "restart_required": list(config.restart_required),
         }
     if args.action == "set":
         config = core.settings.update_many({args.key: decode_json(args.value_json)}, expected=config)
@@ -133,18 +133,8 @@ def _settings(args):
         config = core.settings.update_many({}, reset_keys=[args.key], expected=config)
     result = {"key": args.key, "value": config[args.key]}
     if args.action in ("set", "reset"):
-        result["restart_required"] = _pending(core.settings.snapshot())
+        result["restart_required"] = list(config.restart_required)
     return result
-
-
-def _pending(config):
-    saved = config.saved()
-    return sorted(
-        f"{section}.{name}"
-        for section, values in config.public().items()
-        for name, value in values.items()
-        if saved[f"{section}.{name}"] != value
-    )
 
 
 def _migrate_portfolio(args) -> int:

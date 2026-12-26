@@ -47,6 +47,7 @@ def doctor_checks(root: str | Path | None = None, upgrade: bool = False) -> list
         f"InvestOrch {release}",
         f"Python {platform.python_version()}",
     )
+    directory = None
     try:
         directory = resolve_root(root)
         config = CoreConfig.load(directory)
@@ -83,7 +84,7 @@ def doctor_checks(root: str | Path | None = None, upgrade: bool = False) -> list
         add("filesystem", "error" if bad else "ok", "Local directory accessibility", inaccessible=bad)
         _portfolio(config.portfolio_db, add)
         _dependencies(config, add)
-    if config is not None:
+    if directory is not None:
         from investorch.client.transport import status as service_status
 
         status_data = service_status(directory)
@@ -103,10 +104,10 @@ def doctor_checks(root: str | Path | None = None, upgrade: bool = False) -> list
             "ok" if worker else "unprobed",
             "Last observed Worker" if worker else "Worker has not been observed",
             "Check the run-specific Worker record for the actual Python and RQAlpha versions.",
-            configured=config["backtest.python_executable"],
+            configured=config["backtest.python_executable"] if config else None,
             observed=worker,
-            max_workers=config["backtest.max_workers"],
-            max_pending=config["backtest.max_pending"],
+            max_workers=queue["max_workers"] if queue else config["backtest.max_workers"] if config else None,
+            max_pending=queue["max_pending"] if queue else config["backtest.max_pending"] if config else None,
         )
     if upgrade:
         status = doctor_exit_code(checks)

@@ -70,7 +70,11 @@ def _async[**P, T](
 
 def _snapshot(root: Path, payload: dict) -> CoreConfig:
     saved = CoreConfig.from_bytes(root, payload["source"].encode())
-    return replace(saved, _values=BusinessConfig.model_validate(payload["values"]))
+    return replace(
+        saved,
+        _values=BusinessConfig.model_validate(payload["values"]),
+        restart_required=tuple(payload["restart_required"]),
+    )
 
 
 def _deadline(timeout):
