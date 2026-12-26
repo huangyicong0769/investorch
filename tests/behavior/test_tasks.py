@@ -109,6 +109,10 @@ async def test_fifo_capacity_live_resize_and_reap_before_confirming_cancel(confi
 
 
 async def test_entry_snapshot_uses_resolved_defaults_and_current_sibling_dependencies(config):
+    # Distinguish the submitted default from both the factory value and the later setting.
+    initial_cash = 345678
+    assert initial_cash != config["backtest.default_initial_cash"]
+    config = _update(config, default_initial_cash=initial_cash)
     manager = TaskManager(config)
     workspace = config.workspace_dir
     entry = workspace / "research" / "original.py"
@@ -148,7 +152,8 @@ async def test_entry_snapshot_uses_resolved_defaults_and_current_sibling_depende
     saved = await reopened.show(queued)
     assert saved["status"] == "SUCCEEDED"
     assert saved["request"]["submitted"]["initial_cash"] is None
-    assert saved["request"]["initial_cash"] == saved["summary"]["STOCK"] == 1000000
+    assert saved["request"]["initial_cash"] == initial_cash
+    assert saved["summary"]["STOCK"] == initial_cash
     assert saved["summary"]["strategy_file"] == "research/original.py"
     assert saved["summary"]["strategy_name"] == "original"
     assert saved["worker"]["strategy_sha256"] == hashlib.sha256(source.encode()).hexdigest()
@@ -163,7 +168,10 @@ async def test_entry_snapshot_uses_resolved_defaults_and_current_sibling_depende
     with pytest.raises(ServiceError, match="python_executable"):
         await reopened.result(later)
     assert (await reopened.status(later))["worker"] is None
-    assert await reopened.cancel(queued) == await reopened.status(queued)
+    completed = await reopened.status(queued)
+    assert completed["status"] == "SUCCEEDED"
+    assert await reopened.cancel(queued) == completed
+    assert await reopened.status(queued) == completed
 
 
 async def test_changed_copy_is_rejected_and_errors_keep_original_path(config):
@@ -323,7 +331,7 @@ async def test_crash_recovery_fences_the_writer_and_preserves_legacy_runs(config
         await client.service.stop(force=True)
 
 
-async def test_cancel_as_the_worker_finishes_keeps_one_terminal_state_and_saved_output(config):
+async def test_cancel_as_the_worker_finishes_keeps_one_terminal_state_and_saved_output(config, monkeypatch):
     # The business output is complete, but the Worker may still be exiting.
     source = (
         "import atexit, time\n"
@@ -338,10 +346,24 @@ async def test_cancel_as_the_worker_finishes_keeps_one_terminal_state_and_saved_
     await manager.start()
     try:
         run_id = await _submit(manager, "finish.py")
+        status_file = config.backtest_artifact_dir / run_id / "status.json"
+        published = []
+        replace_file = os.replace
+
+        # Observe each atomic publication. A final read alone misses a rewritten terminal state.
+        def observe_publication(src, dst, **kwargs):
+            replace_file(src, dst, **kwargs)
+            if Path(dst) == status_file:
+                record = json.loads(status_file.read_bytes())
+                if record["finished_at"] is not None:
+                    published.append(record)
+
+        monkeypatch.setattr(os, "replace", observe_publication)
         await _until((config.workspace_dir / "finishing").exists)
         cancelled, _, again = await asyncio.gather(manager.cancel(run_id), manager.close(), manager.cancel(run_id))
         assert cancelled == again == await manager.status(run_id)
         assert cancelled["status"] in {"SUCCEEDED", "CANCELLED"}
+        assert published == [cancelled]
         assert (await manager.show(run_id))["summary"]["strategy_file"] == "finish.py"
     finally:
         await manager.close(force=True)
