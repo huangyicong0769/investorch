@@ -1,6 +1,7 @@
 """Exercise actual process boundaries. Use only temporary roots with synthetic inputs."""
 
 import asyncio
+import inspect
 import json
 import os
 import sqlite3
@@ -17,6 +18,7 @@ import httpx
 import pytest
 
 from investorch import api
+from investorch.application.portfolios import PortfolioOperations
 from investorch.client import transport
 from investorch.contracts import ledger
 from investorch.contracts.endpoint import ENDPOINT, RUNTIME, Endpoint, socket_path
@@ -68,17 +70,30 @@ print(json.dumps(c.service.status()["service"]))
     assert len(api.Client(other.root).portfolios.list()) == 1
 
 
+def test_portfolio_routes_match_service_and_both_clients(config):
+    schema = create_app().openapi()
+    prefix = "/v1/portfolio/"
+    routes = {p.removeprefix(prefix) for p in schema["paths"] if p.startswith(prefix)}
+    assert routes == set(ledger.COMMANDS)
+    assert all(p.startswith("/v1/") and set(route) == {"post"} for p, route in schema["paths"].items())
+    for surface, asynchronous in (
+        (PortfolioOperations, True),
+        (api.Client(config.root).portfolios, False),
+        (api.AsyncClient(config.root).portfolios, True),
+    ):
+        methods = {name: fn for name, fn in inspect.getmembers(surface, callable) if not name.startswith("_")}
+        assert set(methods) == routes, surface
+        for name, method in methods.items():
+            assert inspect.iscoroutinefunction(method) is asynchronous, name
+    assert not (config.root / RUNTIME).exists()
+
+
 def test_no_start_permissions_mismatch_and_stale_discovery(config, tmp_path, monkeypatch):
     client = api.Client(config.root)
     runtime = config.root / RUNTIME
     assert client.service.status()["state"] == "stopped"
     api.doctor_checks(config.root)
-    schema = create_app().openapi()
     assert not runtime.exists()
-    assert {p.removeprefix("/v1/portfolio/") for p in schema["paths"] if p.startswith("/v1/portfolio/")} == set(
-        ledger.COMMANDS
-    )
-    assert all(p.startswith("/v1/") and set(route) == {"post"} for p, route in schema["paths"].items())
     runtime.mkdir(mode=0o700)
     path = runtime / ENDPOINT
     path.write_text("{incomplete")
