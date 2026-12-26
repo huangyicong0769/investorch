@@ -85,8 +85,9 @@ The service retains process handles and active requests in memory.
 History is read from the Workspace. `.investorch-backtests.json`
 records the relative output directories used by accepted jobs, including
 those before a change to `backtest.artifact_dir`. Keep this file with
-the results when moving a Workspace. Legacy runs without `status.json`
-remain accessible with `backtest show` in their configured directory.
+the results when moving a Workspace. Before switching directories the
+service also records a directory holding legacy results. A read-only
+`backtest show` leaves these runs and the Workspace untouched.
 
 The Worker watches its private pipe for owner exit. On Unix it inherits
 the open instance locks so another writer cannot take over before exit.
