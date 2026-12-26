@@ -108,6 +108,38 @@ async def test_fifo_capacity_live_resize_and_reap_before_confirming_cancel(confi
         await manager.close(force=True)
 
 
+async def test_lowering_concurrency_lets_running_jobs_finish_before_queued_work(config):
+    workspace = config.workspace_dir
+    (workspace / "second.py").write_text(
+        BLOCK.replace("entered", "second-entered").replace("release", "second-release"), encoding="utf-8"
+    )
+    manager = TaskManager(_update(config, max_workers=2))
+    await manager.start()
+    try:
+        first = await _submit(manager, "block.py")
+        second = await _submit(manager, "second.py")
+        queued = await _submit(manager)
+        await _until((workspace / "entered").exists)
+        await _until((workspace / "second-entered").exists)
+        assert (await manager.status(queued))["status"] == "QUEUED"
+
+        manager.configure(_update(config, max_workers=1))
+        (workspace / "release").touch()
+        async with asyncio.timeout(120):
+            while (finished := await manager.status(first))["status"] == "RUNNING":
+                await asyncio.sleep(0.05)
+        assert finished["status"] == "SUCCEEDED"
+        assert (await manager.status(second))["status"] == "RUNNING"
+        assert (await manager.status(queued))["status"] == "QUEUED"
+
+        (workspace / "second-release").touch()
+        await manager.close()
+        assert (await manager.status(second))["status"] == "SUCCEEDED"
+        assert (await manager.status(queued))["status"] == "SUCCEEDED"
+    finally:
+        await manager.close(force=True)
+
+
 async def test_entry_snapshot_uses_resolved_defaults_and_current_sibling_dependencies(config):
     # Distinguish the submitted default from both the factory value and the later setting.
     initial_cash = 345678
