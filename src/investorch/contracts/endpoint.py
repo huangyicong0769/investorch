@@ -36,6 +36,9 @@ def private(path: Path, *, directory: bool = False, create: bool = False):
 
 def socket_path(root: Path) -> Path:
     # Keep even deeply nested Workspace roots under Darwin's 104-byte sockaddr_un limit.
+    local = root / RUNTIME / "rpc.sock"
+    if len(os.fsencode(local)) < 104:
+        return local
     info = root.stat()
     return Path("/tmp") / f"investorch-{os.getuid()}-{info.st_dev:x}-{info.st_ino:x}" / "rpc.sock"
 

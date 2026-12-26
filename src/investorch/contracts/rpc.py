@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from importlib.metadata import version
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 
 from investorch import portfolio
 from investorch.application import portfolios
@@ -112,6 +112,20 @@ def decode_error(data: dict) -> Exception:
     for note in data.get("notes", []):
         error.add_note(note)
     return error
+
+
+class Receipt(BaseModel):
+    data: JsonValue
+
+
+class ErrorDetail(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    type: str
+    message: str
+
+
+class Failure(BaseModel):
+    error: ErrorDetail
 
 
 class Request(BaseModel):

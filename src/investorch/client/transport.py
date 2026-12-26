@@ -35,11 +35,18 @@ def _options(root: Path, endpoint: Endpoint, *, asynchronous=False):
 
 
 def _unpack(response: httpx.Response):
-    data = response.json()
-    if "error" in data:
-        raise decode_error(data["error"])
-    response.raise_for_status()
-    return data["data"]
+    try:
+        data = response.json()
+        if not isinstance(data, dict):
+            raise ValueError
+        if response.is_success and data.keys() == {"data"}:
+            return data["data"]
+        if response.is_success or data.keys() != {"error"}:
+            raise ValueError
+        error = decode_error(data["error"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise _lost() from exc
+    raise error
 
 
 def _lost() -> ServiceError:
@@ -118,9 +125,9 @@ def discover(root: Path) -> Endpoint:
         try:
             data, endpoint = _probe(root)
         except ServiceError as exc:
-            if exc.code != "SERVICE_ENDPOINT_INVALID" or occupied(root):
+            if exc.code != "SERVICE_ENDPOINT_INVALID":
                 raise
-            data, endpoint = {"state": "stopped"}, None
+            data, endpoint = {"state": "unreachable" if occupied(root) else "stopped"}, None
         if data["state"] == "version_mismatch":
             raise ServiceError(
                 "VERSION_MISMATCH", "Core versions differ. Check service status and use service restart."

@@ -119,6 +119,9 @@ def create_app(instance: Instance | None = None) -> FastAPI:
     app = FastAPI(
         title="InvestOrch Local Core",
         version=rpc.VERSION,
+        description="Local RPC over owner-only Unix sockets, or authenticated Windows loopback. "
+        "Use the SDK to discover the endpoint and supply the instance, version and Windows bearer headers.",
+        responses={status: {"model": rpc.Failure} for status in (400, 403, 409, 422)},
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -182,6 +185,23 @@ def create_app(instance: Instance | None = None) -> FastAPI:
                 f"{rpc.PREFIX}/{group}/{command}",
                 handler(group, command, model),
                 methods=["POST"],
+                response_model=rpc.Receipt,
+                openapi_extra={
+                    "parameters": [
+                        {
+                            "name": "x-investorch-instance",
+                            "in": "header",
+                            "required": True,
+                            "schema": {"type": "string"},
+                        },
+                        {
+                            "name": "x-investorch-version",
+                            "in": "header",
+                            "required": group != "service",
+                            "schema": {"type": "string"},
+                        },
+                    ]
+                },
                 operation_id=f"{group}_{command}",
                 tags=[group],
                 name=f"{group} {command}",

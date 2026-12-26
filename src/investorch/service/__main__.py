@@ -42,8 +42,9 @@ def listener(root: Path):
             yield sock, None, None
         finally:
             path.unlink(missing_ok=True)
-            with suppress(OSError):
-                path.parent.rmdir()
+            if path.parent != root / RUNTIME:
+                with suppress(OSError):
+                    path.parent.rmdir()
 
 
 async def serve(config):
