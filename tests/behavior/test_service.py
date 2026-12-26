@@ -101,7 +101,7 @@ def test_no_start_permissions_mismatch_and_stale_discovery(config, tmp_path, mon
         finally:
             path.chmod(0o600)
     with monkeypatch.context() as version:
-        version.setattr(transport, "VERSION", "0.4.1")
+        version.setattr(transport, "VERSION", f"{transport.VERSION}+different")
         assert client.service.status()["state"] == "version_mismatch"
         with pytest.raises(api.ServiceError) as exc:
             client.portfolios.create(name="uncommitted", base_currency="CNY")
@@ -120,7 +120,7 @@ def test_no_start_permissions_mismatch_and_stale_discovery(config, tmp_path, mon
 
 
 async def test_token_guard_and_unknown_receipts_do_not_replay(config, monkeypatch):
-    endpoint = Endpoint(1, "start", "0.5.0", 12345, "secret-token")
+    endpoint = Endpoint(1, "start", transport.VERSION, 12345, "secret-token")
     app = create_app(Instance(config, TaskManager(config), endpoint))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         headers = {"x-investorch-instance": endpoint.started_at}

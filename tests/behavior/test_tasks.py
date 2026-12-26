@@ -13,6 +13,7 @@ import subprocess
 import sys
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -267,7 +268,8 @@ async def test_two_interpreters_missing_core_and_no_fallback(config, tmp_path):
         assert from_a["worker"]["python_executable"] == service["python_executable"] == sys.executable
         assert len({from_a["worker"]["pid"], from_b["worker"]["pid"], service["pid"], os.getpid()}) == 4
         assert from_b["worker"]["core_version"] == from_a["worker"]["core_version"] == VERSION
-        assert from_b["worker"]["rqalpha_version"] == from_a["worker"]["rqalpha_version"] == "6.4.2"
+        for run in (from_b, from_a):
+            assert run["worker"]["rqalpha_version"] == run["request"]["engine_version"] == version("rqalpha")
         assert from_b["summary"]["cash"] == from_a["summary"]["cash"]
         assert status["worker"]["python_executable"] == str(empty / binary)
         assert status["worker"]["core_version"] is None
@@ -354,7 +356,7 @@ async def test_legacy_history_survives_first_directory_switch_and_selective_back
     unrelated = previous / ("3" * 32)
     for folder in (successful, failed, unrelated):
         folder.mkdir(parents=True)
-        request = {"run_id": folder.name, "engine": "rqalpha", "engine_version": "6.4.2", "runtime": {}}
+        request = {"run_id": folder.name, "engine": "rqalpha", "engine_version": version("rqalpha"), "runtime": {}}
         (folder / "request.json").write_text(json.dumps(request), encoding="utf-8")
         (folder / "strategy.py").write_text("raise AssertionError()", encoding="utf-8")
     (successful / "summary.json").write_text('{"cash":123}', encoding="utf-8")
