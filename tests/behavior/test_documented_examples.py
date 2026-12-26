@@ -35,6 +35,9 @@ def test_documented_business_examples(tmp_path):
         + settings
         + 'printf "%s\\n" "$ROOT" >> values\n'
     )
+    # BSD mktemp without a template can ignore TMPDIR. Keep all example services
+    # under the fixture so teardown can stop them even after a failed assertion.
+    shell = shell.replace("mktemp -d", 'mktemp -d "$TMPDIR/example.XXXXXXXX"')
     result = subprocess.run(
         ["/bin/bash", "-c", shell],
         cwd=tmp_path,
@@ -53,6 +56,7 @@ def test_documented_business_examples(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     root, pid, save, changed = (tmp_path / "values").read_text().splitlines()
+    assert all(Path(value).resolve().parent == tmp_path.resolve() for value in (root, save, changed))
     for location in (Path(root), Path(save) / "recovered"):
         data = subprocess.check_output(
             [sys.executable, "-m", "investorch", "portfolio", "show", pid, "--root", str(location), "--json"], text=True
