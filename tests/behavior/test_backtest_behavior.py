@@ -13,7 +13,8 @@ from investorch.api import BacktestDataError, Client, CoreConfig, init_core
 
 _DATES = "2025-01-06", "2025-01-10"
 _RUN = "run", "fixture.py", "--start", _DATES[0], "--end", _DATES[1], "--initial-cash", "100000"
-_DEFAULTS = {
+# Public factory defaults from docs/Configuration.md, independent of the configuration model.
+_DOCUMENTED_DEFAULTS = {
     "stock_t1": True,
     "dividend_reinvestment": False,
     "dividend_tax_enabled": True,
@@ -74,16 +75,25 @@ def _read_rows(path):
 
 
 def test_reference_fills_fees_positions_and_one_run_overrides(native):
-    workspace = CoreConfig.load(native.root).workspace_dir
+    config = CoreConfig.load(native.root)
+    workspace = config.workspace_dir
     original = (workspace / "fixture.py").read_bytes()
-    before = CoreConfig.load(native.root).root_config_path.read_bytes()
+    before = config.root_config_path.read_bytes()
     default = native.backtests.run("fixture.py", *_DATES, initial_cash=100000)
+    assert default["runtime"] == _DOCUMENTED_DEFAULTS
+    assert config.root_config_path.read_bytes() == before
+
+    # An explicit null and an omitted key must both inherit the configured limits.
+    inherited = {"volume_limit": False, "price_limit": False}
+    native.settings.update_many({f"backtest.{name}": value for name, value in inherited.items()})
+    configured = native.settings.snapshot().public()
+    before = config.root_config_path.read_bytes()
     overrides = {"stock_min_commission": 0, "stock_commission_multiplier": 0, "pit_tax": False, "slippage": 0.001}
     Path("variant.json").write_text(json.dumps({**overrides, "volume_limit": None}), encoding="utf-8")
     variant = _cli(native, *_RUN, "--benchmark", "000001.XSHG", "--parameters", "variant.json")
-    assert default["runtime"] == _DEFAULTS
-    assert variant["runtime"] == {**_DEFAULTS, **overrides}
-    assert CoreConfig.load(native.root).root_config_path.read_bytes() == before
+    assert variant["runtime"] == {**default["runtime"], **inherited, **overrides}
+    assert config.root_config_path.read_bytes() == before
+    assert native.settings.snapshot().public() == configured
     assert "benchmark_portfolio" not in default["artifacts"]
     assert variant["summary"]["benchmark"] == "000001.XSHG"
     assert len(_read_rows(workspace / variant["artifacts"]["benchmark_portfolio"])) == 5
@@ -105,6 +115,8 @@ def test_reference_fills_fees_positions_and_one_run_overrides(native):
         assert observed["stock_cost"]["commission_multiplier"] == result["runtime"]["stock_commission_multiplier"]
         assert observed["config"]["slippage"] == result["runtime"]["slippage"]
         assert observed["config"]["pit_tax"] == result["runtime"]["pit_tax"]
+        for key in inherited:
+            assert observed["config"][key] == result["runtime"][key]
         assert request["strategy_sha256"] == hashlib.sha256(original).hexdigest()
         assert request["data_source"] == "rqalpha_bundle"
         assert request["initial_cash"] == 100000
@@ -191,7 +203,7 @@ def test_reopen_legacy_result_without_loading_strategy_or_following_links(core):
     run_id = "abcdef01" * 4
     folder = CoreConfig.load(core.root).backtest_artifact_dir / run_id
     folder.mkdir(parents=True)
-    data = {"run_id": run_id, "engine": "rqalpha", "engine_version": "archived", "runtime": _DEFAULTS}
+    data = {"run_id": run_id, "engine": "rqalpha", "engine_version": "archived", "runtime": {}}
     (folder / "request.json").write_text(json.dumps(data), encoding="utf-8")
     (folder / "strategy.py").write_text("raise AssertionError('do-not-echo')", encoding="utf-8")
     (folder / "summary.json").write_text('{"cash": 123.45}', encoding="utf-8")
