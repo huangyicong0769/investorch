@@ -84,6 +84,7 @@ def test_portfolio_routes_match_service_and_both_clients(config):
         methods = {name: fn for name, fn in inspect.getmembers(surface, callable) if not name.startswith("_")}
         assert set(methods) == routes, surface
         for name, method in methods.items():
+            assert method.__name__ == name
             assert inspect.iscoroutinefunction(method) is asynchronous, name
     assert not (config.root / RUNTIME).exists()
 
@@ -277,9 +278,11 @@ async def test_receipts_roundtrip_attribution_and_unknown_costs(config):
     await remote.create_broker(api.Broker("other", "local", "Other", now, now))
     await remote.create_broker_account(account)
     ops.create_broker_account(other)
-    assert await remote.get_broker("b") == broker
-    assert sorted(item.broker_id for item in await remote.list_brokers()) == ["b", "other"]
-    assert ops.get_broker_account("second") == other
+    assert ops.get_broker("b") == await remote.get_broker("b") == broker
+    brokers = await remote.list_brokers()
+    assert ops.list_brokers() == brokers
+    assert sorted(item.broker_id for item in brokers) == ["b", "other"]
+    assert ops.get_broker_account("second") == await remote.get_broker_account("second") == other
     assert sorted(item.broker_account_id for item in ops.list_broker_accounts()) == ["a", "second"]
     assert ops.list_broker_accounts(broker_id="b") == [account]
     assert await remote.list_broker_accounts(broker_id="other") == [other]
