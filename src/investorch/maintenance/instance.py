@@ -22,7 +22,7 @@ from investorch.config import (
     write_private,
 )
 from investorch.maintenance.database import inspect_database, uses_wal
-from investorch.maintenance.lock import maintenance_lock
+from investorch.maintenance.lock import ledger_lock, maintenance_lock
 from investorch.portfolio import LATEST_SCHEMA_VERSION, PortfolioSchemaError, init_portfolio_storage
 from investorch.portfolio.schema import schema_version, validate_schema
 
@@ -121,7 +121,7 @@ def initialize_instance(
             root, {"paths": {k: v for k, v in {"workspace": workspace, "state": state}.items() if v is not None}}
         )
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with maintenance_lock(root):
+    with maintenance_lock(root, wait=0.5):
         contents = {p.name for p in root.iterdir()}
         if from_config_only and contents != {LEGACY_CONFIG}:
             raise InstanceError("Use --from-config-only only when the sole existing file is investorch.toml.")
@@ -136,9 +136,10 @@ def initialize_instance(
                 previous = schema_version(conn)
                 if previous == 0:
                     raise PortfolioSchemaError("Existing empty database cannot be treated as a new instance.")
-            if previous != LATEST_SCHEMA_VERSION:
-                init_portfolio_storage(db)
-            return open_instance(root)
+            with ledger_lock(db, root=root):
+                if previous != LATEST_SCHEMA_VERSION:
+                    init_portfolio_storage(db)
+                return open_instance(root)
         legacy = read_bytes(root / LEGACY_CONFIG) if from_config_only else None
         if from_config_only:
             config = _legacy_projection(root, legacy, workspace, state)
@@ -286,7 +287,8 @@ def migrate_instance(
                     "dry_run": dry_run,
                     "reason": "Conflicting existing settings. Inspect core.toml and keep the current business data.",
                 }
-        report = _inventory(proposed)
+        with ledger_lock(_require_files(proposed), root=directory):
+            report = _inventory(proposed)
         report.update(dry_run=dry_run, legacy_config=str(legacy) if source is not None else None)
         if not report["safe"]:
             return report
@@ -298,3 +300,17 @@ def migrate_instance(
             write_private(proposed.root_config_path, proposed._source)
             report["status"] = "adopted"
         return report
+
+
+def migrate_database(db_path: str | Path, *, dry_run: bool = False, root: str | Path | None = None):
+    """Lock the instance when known and coordinate explicit paths with its actual ledger."""
+    from contextlib import nullcontext
+
+    from investorch.portfolio.migration import migrate_portfolio
+
+    directory = resolve_root(root) if root is not None else None
+    path = Path(db_path).expanduser().resolve()
+    with maintenance_lock(directory) if directory is not None else nullcontext(), ledger_lock(path, root=directory):
+        if directory is not None and CoreConfig.load(directory).portfolio_db.resolve() != path:
+            raise InstanceError("The ledger location changed before migration.")
+        return migrate_portfolio(path, dry_run=dry_run)

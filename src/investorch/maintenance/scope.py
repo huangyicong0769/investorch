@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from pathlib import Path, PurePosixPath
 
 from investorch.config import CoreConfig, read_bytes, write_private
@@ -65,10 +66,10 @@ def reservations(config: CoreConfig, raw: bytes | None) -> set[str]:
     return set(values)
 
 
-def reserve_workspace_path(config: CoreConfig, value: str) -> None:
+def reserve_workspace_path(config: CoreConfig, value: str, *, owns_lock: bool = False) -> None:
     """Remember a private job directory, including paths from earlier client settings."""
     resolved = _validate(config, value).relative_to(config.workspace_dir).as_posix()
-    with maintenance_lock(config.root):
+    with nullcontext() if owns_lock else maintenance_lock(config.root):
         config.check_current()
         if not config.root_config_path.is_file() or not config.portfolio_db.is_file():
             raise BackupError("Initialize or adopt the business instance before reserving paths.")

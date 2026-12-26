@@ -23,6 +23,7 @@ from investorch.filesystem import within
 from investorch.maintenance.archive import verify_backup
 from investorch.maintenance.database import copy_pair, file_state, sidecars
 from investorch.maintenance.instance import LEGACY_CONFIG
+from investorch.maintenance.lock import ledger_lock, maintenance_lock
 from investorch.maintenance.scope import EXCLUSIONS_FILE, BackupError, exclusions, reservations, safe_path
 
 
@@ -295,7 +296,10 @@ def create_backup(
 ) -> dict:
     """Create and verify an offline archive outside the instance, refusing to replace files."""
     try:
-        return _create(config, Path(output).expanduser().absolute(), host, include_sensitive_config, exclude_artifacts)
+        with maintenance_lock(config.root), ledger_lock(config.portfolio_db, root=config.root):
+            return _create(
+                config, Path(output).expanduser().absolute(), host, include_sensitive_config, exclude_artifacts
+            )
     except InstanceError as exc:
         raise BackupError(str(exc)) from exc
     except (OSError, sqlite3.Error, zipfile.BadZipFile, RecursionError) as exc:

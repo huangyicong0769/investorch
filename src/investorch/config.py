@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import tempfile
 import tomllib
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -131,6 +132,7 @@ class CoreConfig:
                     "investorch.toml",
                     "mcp.toml",
                     "manifest.json",
+                    ".investorch-service",
                 ):
                     raise ConfigError(f"{key} conflicts with a reserved instance or archive file.")
                 if resolved.exists() and not resolved.is_dir():
@@ -197,14 +199,15 @@ class CoreConfig:
 
     def check_current(self):
         if read_bytes(self.root_config_path) != self._source:
-            raise ConfigChangedError("core.toml changed outside this instance. Reopen the instance before saving.")
+            raise ConfigChangedError("core.toml changed outside this instance. Run config reload before saving.")
 
 
 class CoreSettings:
     """Validate the entire change before atomically publishing it."""
 
-    def __init__(self, config: CoreConfig):
+    def __init__(self, config: CoreConfig, *, owns_lock: bool = False):
         self.config = config
+        self._owns_lock = owns_lock
 
     @staticmethod
     def schema() -> dict:
@@ -232,7 +235,7 @@ class CoreSettings:
         document = tomlkit.parse(config._source.decode("utf-8"))
         for key in keys:
             section, leaf = key.split(".")
-            if key in changes:
+            if key in changes and changes[key] is not None:
                 if section not in document:
                     document[section] = tomlkit.table()
                 document[section][leaf] = changes[key]
@@ -242,7 +245,7 @@ class CoreSettings:
         result = CoreConfig.from_bytes(config.root, encoded)
         if result._values != validated:
             raise ConfigError("Settings failed the TOML round-trip check.")
-        with maintenance_lock(config.root):
+        with nullcontext() if self._owns_lock else maintenance_lock(config.root):
             config.check_current()
             write_private(config.root_config_path, encoded, replace=True)
         self.config = result
