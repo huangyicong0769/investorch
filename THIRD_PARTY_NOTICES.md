@@ -4,6 +4,9 @@ InvestOrch's own code and documentation are licensed under [Apache-2.0](LICENSE)
 
 | Project | Use | License information |
 | --- | --- | --- |
+| [FastAPI](https://github.com/fastapi/fastapi) | Local RPC and OpenAPI schema | MIT |
+| [HTTPX](https://github.com/encode/httpx) | Local sync and async transport | BSD-3-Clause |
+| [Uvicorn](https://github.com/encode/uvicorn) | Single-process ASGI server | BSD-3-Clause |
 | [Logbook](https://github.com/getlogbook/logbook) | RQAlpha execution logs | BSD-3-Clause |
 | [NumPy](https://github.com/numpy/numpy) | Local bundle and numerical data | BSD-3-Clause plus the component notices shipped by NumPy |
 | [Pydantic](https://github.com/pydantic/pydantic) | Settings and request validation | MIT |
