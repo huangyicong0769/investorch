@@ -144,7 +144,9 @@ async def test_entry_snapshot_uses_resolved_defaults_and_current_sibling_depende
     # Distinguish the submitted default from both the factory value and the later setting.
     initial_cash = 345678
     assert initial_cash != config["backtest.default_initial_cash"]
-    config = _update(config, default_initial_cash=initial_cash)
+    slippage = 0.001
+    assert slippage != config["backtest.slippage"]
+    config = _update(config, default_initial_cash=initial_cash, slippage=slippage)
     manager = TaskManager(config)
     workspace = config.workspace_dir
     entry = workspace / "research" / "original.py"
@@ -171,7 +173,11 @@ async def test_entry_snapshot_uses_resolved_defaults_and_current_sibling_depende
         helper.write_text("size = 100\n", encoding="utf-8")
         resource.write_text("1", encoding="utf-8")
         updated = _update(
-            config, artifact_dir="new/output", default_initial_cash=23456, python_executable=str(workspace / "missing")
+            config,
+            artifact_dir="new/output",
+            default_initial_cash=23456,
+            slippage=0.002,
+            python_executable=str(workspace / "missing"),
         )
         manager.configure(updated)
         await manager.cancel(blocked)
@@ -182,9 +188,11 @@ async def test_entry_snapshot_uses_resolved_defaults_and_current_sibling_depende
     reopened = TaskManager(updated)
     await reopened.start()
     saved = await reopened.show(queued)
-    assert saved["status"] == "SUCCEEDED"
+    assert saved["status"] == "SUCCEEDED", saved["error"]
     assert saved["request"]["submitted"]["initial_cash"] is None
     assert saved["request"]["initial_cash"] == initial_cash
+    assert saved["request"]["runtime"]["slippage"] == slippage
+    assert saved["engine_runtime"]["config"]["slippage"] == slippage
     assert saved["summary"]["STOCK"] == initial_cash
     assert saved["summary"]["strategy_file"] == "research/original.py"
     assert saved["summary"]["strategy_name"] == "original"
@@ -196,7 +204,9 @@ async def test_entry_snapshot_uses_resolved_defaults_and_current_sibling_depende
     assert is_run_directory(config.backtest_artifact_dir / queued)
     assert artifact_directories(updated) == (updated.backtest_artifact_dir, config.backtest_artifact_dir)
     assert len((await reopened.list())["runs"]) == 3
-    assert (await reopened.show(later))["request"]["initial_cash"] == 23456
+    later_request = (await reopened.show(later))["request"]
+    assert later_request["initial_cash"] == 23456
+    assert later_request["runtime"]["slippage"] == 0.002
     with pytest.raises(ServiceError, match="python_executable"):
         await reopened.result(later)
     assert (await reopened.status(later))["worker"] is None
