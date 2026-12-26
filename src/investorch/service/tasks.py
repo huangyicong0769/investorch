@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import signal
 import sys
 from contextlib import suppress
@@ -50,7 +51,9 @@ def _status(folder: Path) -> dict | None:
     ):
         raise BacktestDataError("Invalid saved backtest status.")
     if data["status"] == "RUNNING":
-        data["worker"] = _environment(folder)
+        data["worker"] = None
+        with suppress(BacktestDataError):
+            data["worker"] = _environment(folder)
     return data
 
 
@@ -58,16 +61,26 @@ def _environment(folder: Path) -> dict | None:
     observation = _read(folder, "worker.json")
     if observation is None:
         return None
-    fields = (
-        "pid",
-        "python_executable",
-        "python_version",
-        "core_version",
-        "rqalpha_version",
-        "strategy_sha256",
-        "stage",
-    )
-    return {key: observation[key] for key in fields if key in observation}
+    # Only scalar process observations belong in service status and doctor.
+    # Never forward an arbitrary object from the Workspace or its error envelope.
+    result = {}
+    if type(pid := observation.get("pid")) is int and pid > 0:
+        result["pid"] = pid
+    if (
+        isinstance(path := observation.get("python_executable"), str)
+        and Path(path).is_absolute()
+        and path.isprintable()
+    ):
+        result["python_executable"] = path
+    for key in ("python_version", "core_version", "rqalpha_version"):
+        version = observation.get(key)
+        if version is None or (isinstance(version, str) and re.fullmatch(r"[0-9][a-zA-Z0-9.+_-]{0,63}", version)):
+            result[key] = version
+    if isinstance(digest := observation.get("strategy_sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", digest):
+        result["strategy_sha256"] = digest
+    if (stage := observation.get("stage")) in ("checking", "executing", "finished"):
+        result["stage"] = stage
+    return result
 
 
 def _save(folder: Path, status: dict) -> dict:

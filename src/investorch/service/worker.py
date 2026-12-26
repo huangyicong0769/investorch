@@ -20,7 +20,7 @@ from pathlib import Path
 def claim(folder: Path):
     """Exclude late Workers and recovery from one another, even across service restarts."""
     request = folder / "request.json"
-    if request.is_symlink() or not request.is_file():
+    if folder.resolve() != folder or request.is_symlink() or not request.is_file():
         raise ValueError("Missing or unsafe request file.")
     with request.open("rb") as stream:
         if os.name == "nt":
