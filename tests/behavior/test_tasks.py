@@ -68,6 +68,15 @@ async def _submit(manager, name="strategy.py"):
     return (await manager.submit(name, *DATES))["run_id"]
 
 
+async def _assert_rejected_without_allocating_run(manager, artifact_dir):
+    # A rejected submission could leave a directory without status.json, invisible to list().
+    before = set(artifact_dir.iterdir())
+    with pytest.raises(ServiceError) as error:
+        await _submit(manager)
+    assert error.value.code == "BACKTEST_QUEUE_FULL"
+    assert set(artifact_dir.iterdir()) == before
+
+
 async def test_fifo_capacity_live_resize_and_reap_before_confirming_cancel(config):
     manager = TaskManager(config)
     await manager.start()
@@ -77,10 +86,8 @@ async def test_fifo_capacity_live_resize_and_reap_before_confirming_cancel(confi
         third = await _submit(manager)
         assert (await manager.status(first))["status"] == "RUNNING"
         assert (await manager.status(second))["status"] == "QUEUED"
-        with pytest.raises(ServiceError) as error:
-            await _submit(manager)
-        assert error.value.code == "BACKTEST_QUEUE_FULL"
-        assert len((await manager.list())["runs"]) == 3
+        await _assert_rejected_without_allocating_run(manager, config.backtest_artifact_dir)
+        assert sorted(run["run_id"] for run in (await manager.list())["runs"]) == sorted([first, second, third])
         assert (await manager.cancel(third))["status"] == "CANCELLED"
         fourth = await _submit(manager)
         await _until((config.workspace_dir / "entered").exists)
@@ -91,8 +98,7 @@ async def test_fifo_capacity_live_resize_and_reap_before_confirming_cancel(confi
         manager.configure(_update(config, max_workers=1, max_pending=0))
         assert manager.diagnostics()["running"] == 2
         assert manager.diagnostics()["queued"] == 1
-        with pytest.raises(ServiceError, match="slot"):
-            await _submit(manager)
+        await _assert_rejected_without_allocating_run(manager, config.backtest_artifact_dir)
         cancelled, repeated = await asyncio.gather(manager.cancel(first), manager.cancel(first))
         assert cancelled == repeated
         assert cancelled["status"] == "CANCELLED" and cancelled["worker"]["pid"] == pid
@@ -104,6 +110,22 @@ async def test_fifo_capacity_live_resize_and_reap_before_confirming_cancel(confi
         await manager.close(force=True)
         assert (await manager.cancel(second))["status"] == "CANCELLED"
         assert (await manager.status(fourth))["status"] == "CANCELLED"
+    finally:
+        await manager.close(force=True)
+
+
+async def test_zero_pending_allows_only_immediate_starts(config):
+    manager = TaskManager(_update(config, max_workers=1, max_pending=0))
+    await manager.start()
+    try:
+        first = await _submit(manager, "block.py")
+        assert (await manager.status(first))["status"] == "RUNNING"
+        assert manager.diagnostics()["queued"] == 0
+        await _assert_rejected_without_allocating_run(manager, config.backtest_artifact_dir)
+
+        assert (await manager.cancel(first))["status"] == "CANCELLED"
+        second = await _submit(manager)
+        assert (await manager.status(second))["status"] == "RUNNING"
     finally:
         await manager.close(force=True)
 
