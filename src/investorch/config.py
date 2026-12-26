@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import tempfile
 import tomllib
@@ -190,6 +191,14 @@ class CoreConfig:
     def override_keys(self) -> list[str]:
         data = parse_toml(self._source) if self._source is not None else {}
         return [f"{k}.{name}" for k in BusinessConfig.model_fields for name in data.get(k, {})]
+
+    def saved(self) -> CoreConfig:
+        """Return saved values from the same revision, including pending restart changes."""
+        return CoreConfig.from_bytes(self.root, self._source)
+
+    @property
+    def revision(self) -> str:
+        return hashlib.sha256(self._source or b"").hexdigest()
 
     def snapshot(self) -> CoreConfig:
         return self

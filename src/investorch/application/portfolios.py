@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Protocol
 
 from investorch.portfolio import (
+    Broker,
+    BrokerAccount,
     CashAdjustment,
     CashFlow,
     CashTransfer,
@@ -22,6 +24,7 @@ from investorch.portfolio import (
     OpeningCash,
     OpeningPosition,
     Portfolio,
+    PortfolioAccountState,
     PortfolioNotFoundError,
     PortfolioSchemaError,
     PortfolioSequenceConflictError,
@@ -35,10 +38,17 @@ from investorch.portfolio import (
     TransferDirection,
     Void,
     append_ledger_operation,
+    create_broker,
+    create_broker_account,
     create_portfolio,
+    get_broker,
+    get_broker_account,
+    get_broker_account_portfolio_state,
     get_portfolio,
     get_portfolio_state,
     get_portfolio_state_with_attribution,
+    list_broker_accounts,
+    list_brokers,
     list_ledger_entries,
     list_portfolios,
     update_portfolio_metadata,
@@ -168,6 +178,34 @@ class PortfolioOperations:
 
     async def get_state(self, portfolio_id: str) -> PortfolioState:
         return await asyncio.to_thread(get_portfolio_state, self._database, portfolio_id)
+
+    async def get_state_with_attribution(self, portfolio_id: str) -> PortfolioStateWithAttribution:
+        return await asyncio.to_thread(get_portfolio_state_with_attribution, self._database, portfolio_id)
+
+    async def get_account_state(self, portfolio_id: str, broker_account_id: str | None) -> PortfolioAccountState:
+        return await asyncio.to_thread(
+            get_broker_account_portfolio_state, self._database, portfolio_id, broker_account_id
+        )
+
+    async def create_broker(self, broker: Broker) -> None:
+        async with self._mutation_lock:
+            await _run_write(create_broker, self._database, broker)
+
+    async def get_broker(self, broker_id: str) -> Broker | None:
+        return await asyncio.to_thread(get_broker, self._database, broker_id)
+
+    async def list_brokers(self) -> list[Broker]:
+        return await asyncio.to_thread(list_brokers, self._database)
+
+    async def create_broker_account(self, account: BrokerAccount) -> None:
+        async with self._mutation_lock:
+            await _run_write(create_broker_account, self._database, account)
+
+    async def get_broker_account(self, broker_account_id: str) -> BrokerAccount | None:
+        return await asyncio.to_thread(get_broker_account, self._database, broker_account_id)
+
+    async def list_broker_accounts(self, *, broker_id: str | None = None) -> list[BrokerAccount]:
+        return await asyncio.to_thread(list_broker_accounts, self._database, broker_id=broker_id)
 
     async def list_ledger(self, portfolio_id: str) -> list[LedgerEntry]:
         await self.get(portfolio_id)
@@ -443,7 +481,7 @@ class PortfolioOperations:
             target = _correction_target(ledger, target_entry_id)
             if isinstance(replacement_payload, Void):
                 raise PortfolioCorrectionError("correction replacement cannot be VOID")
-            replacement_type = _entry_type_for_payload(replacement_payload)
+            replacement_type = entry_type_for_payload(replacement_payload)
             replacement_effective_at = target.effective_at if effective_at is None else effective_at
             drafts = (
                 _EntryDraft(
@@ -766,7 +804,7 @@ _PAYLOAD_ENTRY_TYPES: dict[type, LedgerEntryType] = {
 }
 
 
-def _entry_type_for_payload(payload: LedgerPayload) -> LedgerEntryType:
+def entry_type_for_payload(payload: LedgerPayload) -> LedgerEntryType:
     try:
         return _PAYLOAD_ENTRY_TYPES[type(payload)]
     except KeyError as exc:
