@@ -11,6 +11,7 @@ import os
 import signal
 import subprocess
 import sys
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -184,6 +185,37 @@ async def test_changed_copy_is_rejected_and_errors_keep_original_path(config):
         await manager.status(first)
 
 
+@asynccontextmanager
+async def _service_in_a(client):
+    # Inspect the actual service interpreter after it has run both Workers.
+    program = """from importlib.util import find_spec
+from investorch.service.__main__ import main
+
+code = main()
+if find_spec("only_in_b") is not None:
+    raise SystemExit("Service A can import the B-only module")
+raise SystemExit(code)
+"""
+    owner = await asyncio.create_subprocess_exec(
+        sys.executable, "-I", "-c", program, "--root", str(client.root), cwd=client.root
+    )
+    try:
+        async with asyncio.timeout(20):
+            while (status := await client.service.status())["state"] != "running":
+                assert owner.returncode is None, "Service A exited during startup"
+                await asyncio.sleep(0.05)
+        assert status["service"]["pid"] == owner.pid
+        try:
+            yield status["service"]
+        finally:
+            await client.service.stop(force=True)
+        assert await asyncio.wait_for(owner.wait(), timeout=10) == 0, "Service A failed its isolation check"
+    finally:
+        if owner.returncode is None:
+            owner.kill()
+            await owner.wait()
+
+
 async def test_two_interpreters_missing_core_and_no_fallback(config, tmp_path):
     # An independent B environment can be provided for release qualification.
     # CI can share read-only dependencies and add one local module offline.
@@ -212,32 +244,35 @@ async def test_two_interpreters_missing_core_and_no_fallback(config, tmp_path):
     (config.workspace_dir / "uses_b.py").write_text(
         "from only_in_b import shares\n" + STRATEGY.replace("100", "shares"), encoding="utf-8"
     )
+    (config.workspace_dir / "uses_a.py").write_text(
+        "from importlib.util import find_spec\n"
+        "if find_spec('only_in_b') is not None:\n"
+        "    raise RuntimeError('Worker A can import the B-only module')\n" + STRATEGY,
+        encoding="utf-8",
+    )
     client = AsyncClient(config.root)
-    await client.settings.update_many({"backtest.python_executable": str(python), "backtest.max_workers": 1})
-    try:
-        service = (await client.service.status())["service"]
+    async with _service_in_a(client) as service:
+        await client.settings.update_many({"backtest.python_executable": str(python), "backtest.max_workers": 1})
         isolated = (await client.backtests.submit("uses_b.py", *DATES))["run_id"]
         await client.settings.update_many({}, reset_keys=["backtest.python_executable"])
-        original = (await client.backtests.submit("strategy.py", *DATES))["run_id"]
+        original = (await client.backtests.submit("uses_a.py", *DATES))["run_id"]
         await client.settings.update_many({"backtest.python_executable": str(empty / binary)})
         missing = (await client.backtests.submit("strategy.py", *DATES))["run_id"]
         status = await client.backtests.wait(missing, timeout=120)
         from_b = await client.backtests.show(isolated)
         from_a = await client.backtests.show(original)
-        assert from_b["status"] == from_a["status"] == "SUCCEEDED"
+        assert from_b["status"] == "SUCCEEDED", from_b["error"]
+        assert from_a["status"] == "SUCCEEDED", from_a["error"]
         assert from_b["worker"]["python_executable"] == str(python)
         assert from_a["worker"]["python_executable"] == service["python_executable"] == sys.executable
         assert len({from_a["worker"]["pid"], from_b["worker"]["pid"], service["pid"], os.getpid()}) == 4
         assert from_b["worker"]["core_version"] == from_a["worker"]["core_version"] == VERSION
         assert from_b["worker"]["rqalpha_version"] == from_a["worker"]["rqalpha_version"] == "6.4.2"
         assert from_b["summary"]["cash"] == from_a["summary"]["cash"]
-        assert importlib.util.find_spec("only_in_b") is None
         assert status["worker"]["python_executable"] == str(empty / binary)
         assert status["worker"]["core_version"] is None
         assert status["status"] == "FAILED" and "requires investorch" in status["error"]["message"]
         assert (await client.service.status())["service"] == service
-    finally:
-        await client.service.stop(force=True)
 
 
 async def test_crash_recovery_fences_the_writer_and_preserves_legacy_runs(config):
