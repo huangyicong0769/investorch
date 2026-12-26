@@ -211,7 +211,10 @@ def test_online_configuration_and_offline_exclusion(config, tmp_path):
     saved = client.settings.update_many({"backtest.use_cnequity": True, "backtest.max_workers": 1})
     assert saved["backtest.use_cnequity"] is True
     assert saved.restart_required == ("backtest.use_cnequity",)
-    assert client.settings.snapshot()["backtest.use_cnequity"] is False
+    active = client.settings.snapshot()
+    assert active["backtest.use_cnequity"] is False
+    assert active["backtest.max_workers"] == 1
+    assert active.saved().public() == saved.public()
     assert client.service.status()["restart_required"] == ["backtest.use_cnequity"]
     assert client.service.status()["queue"]["max_workers"] == 1
     for operation in (
@@ -233,16 +236,27 @@ def test_online_configuration_and_offline_exclusion(config, tmp_path):
     assert checks["config"]["status"] == "error"
     assert checks["service"]["state"] == "running"
     assert checks["worker"]["max_workers"] == 1
-    assert client.settings.snapshot().public() == config.public() | {
-        "backtest": config.public()["backtest"] | {"max_workers": 1}
-    }
+    after_error = client.settings.snapshot()
+    assert after_error.public() == active.public()
+    assert after_error.saved().public() == saved.public()
+    assert after_error.restart_required == saved.restart_required
+
+    # Clear the pending change before adding it back so a stale restart list is visible.
+    config.root_config_path.write_text("format_version=1\n[backtest]\nmax_workers=1\nuse_cnequity=false\n")
+    assert client.settings.reload()["restart_required"] == []
+    assert client.service.status()["restart_required"] == []
+    assert client.settings.saved()["backtest.use_cnequity"] is False
     config.root_config_path.write_text("format_version=1\n[backtest]\nmax_workers=2\nuse_cnequity=true\n")
     with pytest.raises(api.ConfigChangedError):
         client.settings.update_many({"backtest.max_pending": 2})
-    assert client.settings.reload()["restart_required"] == ["backtest.use_cnequity"]
+    reloaded = client.settings.reload()
+    assert reloaded["restart_required"] == ["backtest.use_cnequity"]
+    assert reloaded["values"]["backtest"]["use_cnequity"] is False
+    assert client.settings.saved()["backtest.use_cnequity"] is True
     assert client.service.status()["queue"]["max_workers"] == 2
     client.service.restart()
     assert client.settings.snapshot()["backtest.use_cnequity"]
+    assert client.service.status()["restart_required"] == []
     client.service.stop()
     api.create_backup(api.open_instance(config.root), backup)
     assert not any(RUNTIME in name for name in zipfile.ZipFile(backup).namelist())

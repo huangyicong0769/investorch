@@ -72,7 +72,10 @@ def test_custom_paths_config_and_outside_edits(tmp_path):
     file.write_text(file.read_text() + "\n# private local comment\n")
     client = Client(tmp_path)
     stale = client.settings.snapshot()
-    client.settings.update_many({"backtest.stock_t1": False, "backtest.slippage": 0.1})
+    saved = client.settings.update_many({"backtest.stock_t1": False, "backtest.slippage": 0.1})
+    assert saved["backtest.stock_t1"] is False
+    assert saved["backtest.slippage"] == 0.1
+    assert client.settings.snapshot().public() == saved.public()
     assert "# private local comment" in file.read_text()
     with pytest.raises(ConfigChangedError):
         client.settings.update_many({"backtest.stock_t1": True}, expected=stale)
@@ -80,7 +83,8 @@ def test_custom_paths_config_and_outside_edits(tmp_path):
         client.settings.update_many({"backtest.stock_t1": "false"})
     with pytest.raises(ConfigError):
         client.settings.update_many({"paths.state": "new"})
-    assert CoreConfig.load(tmp_path)["backtest.stock_t1"] is False
+    assert CoreConfig.load(tmp_path).public() == saved.public()
+    assert client.settings.snapshot().public() == saved.public()
 
 
 @pytest.mark.parametrize("state", ["/absolute", "../outside", "workspace", "workspace/sub", "."])
