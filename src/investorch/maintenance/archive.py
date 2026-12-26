@@ -98,6 +98,13 @@ def _validate_scope(manifest, archive, root: Path, layout, scope):
     saved = state + "/" + EXCLUSIONS_FILE
     jobs = reservations(config, archive.read(saved) if scope == "full" and saved in names else None)
     reserved = exclusions(config, jobs, full=scope == "full", exclude_artifacts=manifest["artifacts_excluded"])
+    if manifest["artifacts_excluded"]:
+        excluded = manifest.get("excluded", [])
+        if not isinstance(excluded, list) or not all(isinstance(item, dict) for item in excluded):
+            raise BackupError("Invalid artifact exclusions")
+        for item in excluded:
+            if item.get("reason") == "historical_backtest":
+                reserved[root / safe_path(item.get("path"))] = "historical_backtest"
     for name in names - allowed:
         path = root / name
         if scope == "full" and path.is_relative_to(root / layout["journals"]):

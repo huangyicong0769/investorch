@@ -18,6 +18,8 @@ from pathlib import Path
 
 import tomlkit
 
+from investorch.application.artifacts import artifact_directories, is_run_directory
+from investorch.backtest.errors import BacktestDataError
 from investorch.config import CoreConfig, InstanceError, read_bytes
 from investorch.filesystem import within
 from investorch.maintenance.archive import verify_backup
@@ -229,6 +231,12 @@ def _create(
         databases.add(state / "sessions.db")
         layout.update(sessions_db=_relative(state / "sessions.db", root), journals=_relative(state / "sessions", root))
     skip = exclusions(config, jobs, full=full, exclude_artifacts=exclude_artifacts)
+    if exclude_artifacts:
+        for historical in artifact_directories(config)[1:]:
+            if historical.is_dir():
+                for run in historical.iterdir():
+                    if is_run_directory(run):
+                        skip[run] = "historical_backtest"
     sources, ignored = _inventory(config, skip, full=full, sensitive=sensitive)
     excluded = [dict(path=_relative(path, root), reason=reason) for path, reason in sorted(skip.items())]
     excluded.extend(
@@ -300,7 +308,7 @@ def create_backup(
             return _create(
                 config, Path(output).expanduser().absolute(), host, include_sensitive_config, exclude_artifacts
             )
-    except InstanceError as exc:
+    except (InstanceError, BacktestDataError) as exc:
         raise BackupError(str(exc)) from exc
     except (OSError, sqlite3.Error, zipfile.BadZipFile, RecursionError) as exc:
         raise BackupError(f"Backup creation failed ({type(exc).__name__}).") from exc
