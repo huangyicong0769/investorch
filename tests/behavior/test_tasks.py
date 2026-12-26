@@ -6,6 +6,7 @@ import asyncio
 import csv
 import hashlib
 import importlib.util
+import json
 import os
 import signal
 import subprocess
@@ -305,5 +306,69 @@ async def test_cancel_as_the_worker_finishes_keeps_one_terminal_state_and_saved_
         assert cancelled == again == await manager.status(run_id)
         assert cancelled["status"] in {"SUCCEEDED", "CANCELLED"}
         assert (await manager.show(run_id))["summary"]["strategy_file"] == "finish.py"
+    finally:
+        await manager.close(force=True)
+
+
+async def test_legacy_history_survives_first_directory_switch_and_selective_backup(config, tmp_path):
+    from investorch.api import create_backup
+
+    previous = config.backtest_artifact_dir
+    successful = previous / ("1" * 32)
+    failed = previous / ("2" * 32)
+    unrelated = previous / ("3" * 32)
+    for folder in (successful, failed, unrelated):
+        folder.mkdir(parents=True)
+        request = {"run_id": folder.name, "engine": "rqalpha", "engine_version": "6.4.2", "runtime": {}}
+        (folder / "request.json").write_text(json.dumps(request), encoding="utf-8")
+        (folder / "strategy.py").write_text("raise AssertionError()", encoding="utf-8")
+    (successful / "summary.json").write_text('{"cash":123}', encoding="utf-8")
+    (failed / "diagnostics.json").write_text('{"status":"failed"}', encoding="utf-8")
+    (failed / "execution.log").touch()
+    catalog = config.workspace_dir / ".investorch-backtests.json"
+    client = AsyncClient(config.root)
+    try:
+        assert (await client.backtests.show(successful.name))["summary"]["cash"] == 123
+        assert not catalog.exists()
+        await client.settings.update_many({"backtest.artifact_dir": "new-runs"})
+        await client.service.restart()
+        assert (await client.backtests.show(successful.name))["summary"]["cash"] == 123
+        assert (await client.backtests.show(failed.name))["diagnostics"]["status"] == "failed"
+        assert not (successful / "status.json").exists()
+        assert not (failed / "status.json").exists()
+    finally:
+        await client.service.stop(force=True)
+    result = create_backup(CoreConfig.load(config.root), tmp_path / "archive.zip", exclude_artifacts=True)
+    files = {record["path"] for record in result["manifest"]["files"]}
+    assert not any(successful.name in p or failed.name in p for p in files)
+    assert f"workspace/backtests/{unrelated.name}/request.json" in files
+
+
+async def test_worker_observations_filter_workspace_fields_and_reject_linked_files(config):
+    manager = TaskManager(config)
+    await manager.start()
+    try:
+        run_id = await _submit(manager, "block.py")
+        folder = config.backtest_artifact_dir / run_id
+        report = folder / "worker.json"
+        report.write_text(
+            json.dumps(
+                {
+                    "pid": 123,
+                    "python_executable": {"key": "private"},
+                    "stage": "private",
+                    "core_version": ["private"],
+                    "authorization": "private",
+                    "error": {"message": "private"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert manager.diagnostics()["worker"]["pid"] == 123
+        assert "private" not in json.dumps(manager.diagnostics())
+        report.unlink()
+        report.symlink_to(folder / "request.json")
+        assert manager.diagnostics()["worker"] is None
+        report.unlink()
     finally:
         await manager.close(force=True)
