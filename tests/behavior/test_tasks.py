@@ -338,7 +338,8 @@ async def test_cancel_as_the_worker_finishes_keeps_one_terminal_state_and_saved_
         "from pathlib import Path\n"
         "def pause_exit():\n"
         "    Path('finishing').touch()\n"
-        "    time.sleep(0.25)\n"
+        "    while not Path('release').exists():\n"
+        "        time.sleep(0.05)\n"
         "atexit.register(pause_exit)\n" + STRATEGY
     )
     (config.workspace_dir / "finish.py").write_text(source, encoding="utf-8")
@@ -360,7 +361,10 @@ async def test_cancel_as_the_worker_finishes_keeps_one_terminal_state_and_saved_
 
         monkeypatch.setattr(os, "replace", observe_publication)
         await _until((config.workspace_dir / "finishing").exists)
-        cancelled, _, again = await asyncio.gather(manager.cancel(run_id), manager.close(), manager.cancel(run_id))
+        # Schedule cancellation before releasing the Worker, even if the test host was slow to wake.
+        requests = asyncio.gather(manager.cancel(run_id), manager.close(), manager.cancel(run_id))
+        asyncio.get_running_loop().call_soon((config.workspace_dir / "release").touch)
+        cancelled, _, again = await requests
         assert cancelled == again == await manager.status(run_id)
         assert cancelled["status"] in {"SUCCEEDED", "CANCELLED"}
         assert published == [cancelled]
