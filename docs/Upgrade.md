@@ -1,6 +1,39 @@
-# Upgrade from 0.3.3
+# Upgrade to Core 0.5.0
 
-[简体中文](Upgrade.zh-CN.md) · [Backup and recovery](Backup_and_Recovery.md) · [0.4.0 release notes](releases/0.4.0.md)
+[简体中文](Upgrade.zh-CN.md) · [Backup and recovery](Backup_and_Recovery.md) · [Release notes](releases/0.5.0.md)
+
+## Switch from 0.4.1
+
+Rehearse on a copy first. Schema v6, transfer costs and unknown-cost semantics carry over. Keep the old environment, a separate private copy of the stopped instance, recent ledger sequences and run IDs. Old direct writers can bypass service locks. Keep them away from the new instance.
+
+1. Confirm `ROOT` and coordinate shutdown of old CLI processes, scripts, Harness and jobs. If a service already exists, inspect `service status` in its environment and arrange an authorized `service stop --wait`. Core 0.4.1 itself has no service commands.
+2. Back up and verify with the old executable while offline. Keep a private full copy too. Set `OUT` outside the root and prepare a separate `LAB` directory and a local Core wheel. Optional companion versions are Harness 0.2.0 and Skills or Codex plugin 0.3.0.
+3. Check the upgrade in the new environment. For older schemas inspect `migrate portfolio --dry-run` and migrate offline only after reviewing the result. Follow the next section for 0.3.x settings adoption.
+4. Compare client and service versions and interpreters, portfolio IDs, ledger entries, positions, saved runs and trades. Install matching Core in any separate Worker environment. Verify the actual Worker record on the first run.
+
+```bash
+"$OLD" backup create --root "$ROOT" --output "$OUT/pre-050.zip"
+"$OLD" backup verify "$OUT/pre-050.zip"
+uv venv --python 3.12 "$LAB/core050"
+uv pip install --python "$LAB/core050/bin/python" "$CORE_WHEEL"
+NEW="$LAB/core050/bin/investorch"
+"$NEW" upgrade check --root "$ROOT" --json
+```
+
+Start the service after the checks pass.
+
+```bash
+"$NEW" service start --root "$ROOT" --json
+"$NEW" service status --root "$ROOT" --json
+"$NEW" doctor --root "$ROOT" --json
+"$NEW" portfolio list --include-archived --root "$ROOT" --json
+"$NEW" portfolio ledger "$PORTFOLIO_ID" --root "$ROOT" --json
+"$NEW" backtest show "$RUN_ID" --root "$ROOT" --json
+```
+
+Use recorded IDs in the last two commands when available. To roll back, stop the service and Workers, save the current instance offline and verify the old environment with its own isolated copy. Preserve both copies and reconcile new writes and jobs before switching. Never overwrite new activity with an old backup.
+
+## Adopt a 0.3.3 instance
 
 **Do the first pass on a disposable copy.** The `investorch` package keeps the business API, CLI and schema v6. The optional `investorch-harness` package installs `investorch-agent`. Installing software leaves existing data untouched until you run a command that writes it.
 
@@ -58,6 +91,7 @@ See [persistence](Portfolio_Persistence.md) for the migration artifacts. Keep th
 ```bash
 "$NEW" doctor --root "$COPY" --json
 "$NEW" portfolio list --include-archived --root "$COPY" --json
+"$NEW" service stop --wait --root "$COPY" --json
 "$NEW" backup create --root "$COPY" --output "$OUT/core.zip"
 "$NEW" backup verify "$OUT/core.zip"
 "$NEW" backup restore "$OUT/core.zip" --destination "$OUT/checked"

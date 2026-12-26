@@ -1,6 +1,39 @@
-# 从 0.3.3 升级
+# 升级至 Core 0.5.0
 
-[English](Upgrade.md) · [备份与恢复](Backup_and_Recovery.zh-CN.md) · [0.4.0 变更说明](releases/0.4.0.zh-CN.md)
+[English](Upgrade.md) · [备份与恢复](Backup_and_Recovery.zh-CN.md) · [版本说明](releases/0.5.0.zh-CN.md)
+
+## 从 0.4.1 切换
+
+先在副本演练。0.4.1 使用的组合库 v6 可直接沿用，转仓与未知成本的语义保持不变。保留旧环境、旧版本独立目录副本、实例路径、最近分录和回测编号。旧客户端能绕过服务锁直接写库，切换后不能让它再访问新实例。
+
+1. 确认 `ROOT` 和实例所有者，停止旧 CLI、脚本、Harness 和后台任务。若已有服务，用对应环境的 `service status` 查看任务，经授权用 `service stop --wait` 等待结束。0.4.1 本身没有服务命令。
+2. 在停写状态下用旧程序执行 `backup create` 和 `backup verify`，另存完整私有副本。`OUT` 应在实例之外。准备独立的 `LAB` 目录和本地 Core wheel。可选的 Harness 0.2.0、Skills 和 Codex 插件 0.3.0 要与新版 Core 配套。
+3. 在新环境检查升级条件。若有旧版库需要迁移，先执行 `migrate portfolio --dry-run`，确认安全后在停服状态下迁移。0.3.x 先按下节接管配置。
+4. 对照客户端和服务的版本、解释器、组合 ID、流水、持仓、历史回测及成交。准备独立 Worker 环境时也要安装相同版本的 Core。首次执行后再核实实际 Worker 记录。
+
+```bash
+"$OLD" backup create --root "$ROOT" --output "$OUT/pre-050.zip"
+"$OLD" backup verify "$OUT/pre-050.zip"
+uv venv --python 3.12 "$LAB/core050"
+uv pip install --python "$LAB/core050/bin/python" "$CORE_WHEEL"
+NEW="$LAB/core050/bin/investorch"
+"$NEW" upgrade check --root "$ROOT" --json
+```
+
+检查通过后再启动新服务。
+
+```bash
+"$NEW" service start --root "$ROOT" --json
+"$NEW" service status --root "$ROOT" --json
+"$NEW" doctor --root "$ROOT" --json
+"$NEW" portfolio list --include-archived --root "$ROOT" --json
+"$NEW" portfolio ledger "$PORTFOLIO_ID" --root "$ROOT" --json
+"$NEW" backtest show "$RUN_ID" --root "$ROOT" --json
+```
+
+后两条使用切换前记录的 ID，没有对应记录时跳过。回退时先停服务和 Worker，离线保存新实例，再用旧环境和独立旧副本验证。若切换后已有新写入，逐笔核对账本和任务，保留双方副本，不能直接用旧副本覆盖。
+
+## 从 0.3.3 接管
 
 **先用一次性副本完整演练。** `investorch` 继续提供业务 API、命令行和 v6 组合库。可选的 `investorch-harness` 安装 `investorch-agent`。安装软件本身不会接管存量数据。
 
@@ -58,6 +91,7 @@
 ```bash
 "$NEW" doctor --root "$COPY" --json
 "$NEW" portfolio list --include-archived --root "$COPY" --json
+"$NEW" service stop --wait --root "$COPY" --json
 "$NEW" backup create --root "$COPY" --output "$OUT/core.zip"
 "$NEW" backup verify "$OUT/core.zip"
 "$NEW" backup restore "$OUT/core.zip" --destination "$OUT/checked"

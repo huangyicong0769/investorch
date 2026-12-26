@@ -11,6 +11,8 @@ Use `uv sync --locked --dev` followed by `uv run --locked pytest`. Run `uv run -
 | Historical v1–v5 SQL and v6 projections | `behavior/test_portfolio_migration_cli_behavior.py`, `behavior/fixtures`, `support/portfolio_migration.py` |
 | Committed WAL, backup scopes, tampering and separate recovery | `behavior/test_backup.py` |
 | Real RQAlpha with synthetic prices, run variants and diagnostics | `behavior/test_backtest_behavior.py`, `support/synthetic_bundle.py` |
+| Single service, permissions, disconnects, restart, archive ordering and offline locks | `behavior/test_service.py` |
+| Worker interpreter, FIFO, entry snapshot, crash recovery and cancellation | `behavior/test_tasks.py` and [independent environments](../docs/workers.md) |
 | Wheel and sdist contents, clean installs | [Publishing](../docs/Publishing.md) |
 
 The portfolio suite checks the public commands against persisted facts in a disposable database. The backtest suite generates local prices and checks the saved outputs. Neither test needs a client installation, a model account or an existing market data directory.

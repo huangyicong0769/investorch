@@ -18,6 +18,22 @@ Pass `--root /absolute/directory` once, before the command or after its final su
 
 Use exact decimal **strings** for portfolio quantities, prices, fees and amounts. Supply zero fees explicitly. Use `null` for unknown cost and `"0"` for known zero. Every economic command accepts an optional `effective_at` with an explicit timezone, for example `"2025-01-06T15:00:00+08:00"`. Omit it for a current fact. A correction normally inherits the target's economic time.
 
+## Local service
+
+Choose the same absolute `--root` for each invocation. The first portfolio, backtest or online settings request starts an independent Python process if necessary. It stays alive until stopped, including after you leave the shell or change Python environments. The Workspace belongs to that instance. File transfer and environment provisioning are external responsibilities.
+
+| Command after `investorch` | Behavior |
+| --- | --- |
+| `service status --json` | Probe without starting. Compare the client, service PID, version, interpreter, Worker observation and running and queued counts. Check `state` for `stopped`, `running`, `unreachable`, `version_mismatch` or `stopping`. |
+| `service start` | Start a validated instance or reuse its compatible service. |
+| `service stop`, `service restart` | Refuse active backtests by default. Add `--wait` to drain or `--force` to cancel queued and running backtests with authorization. Both finish accepted writes before releasing the lock. Check progress with `service status`. |
+| `config reload` | Validate an external edit, apply hot fields and report `restart_required`. |
+| `service openapi --json` | Export the local versioned RPC schema under `data` without starting Core. |
+
+A version mismatch blocks business calls. Inspect active tasks before restarting with the intended installation. A missing receipt (`OUTCOME_UNKNOWN`) requires reconciliation against the ledger or `backtest list`. Do not replay the command automatically. Check host permissions and the service log if discovery fails. Keep the instance private and never edit live endpoints or delete locks.
+
+Unix uses owner-only socket directories in `.investorch-service` or a short per-instance path under `/tmp` for long names. Windows uses IPv4 loopback with an instance bearer token. Keep the runtime directory accessible only to the owner. A restricted host needs permission to start a persistent process and access this local endpoint. The rotating service log records methods, timings and outcomes. Strategy execution logs and CSVs are private business artifacts.
+
 ## Portfolio
 
 Run `investorch portfolio` followed by one row below. Names can repeat. Resolve an ID with `list` and verify it with `show` before a write.
@@ -67,13 +83,17 @@ printf '%s\n' '{"slippage":0.001,"stock_min_commission":5}' |
 investorch backtest show "$RUN_ID" --json
 ```
 
-Read `RUN_ID` from the run response. `inspect` without symbols reports aggregate stock coverage. The CNEquity overlay does not support this inspection. Runs execute Python with the caller's permissions. Keep the source and data unchanged until completion. A successful execution may still contain warnings, rejected orders or no fills. Check `diagnostics` and the local CSVs. `show` reads saved artifacts without rerunning the strategy. A historical run can lack diagnostics.
+Read `RUN_ID` from the run response. `inspect` without symbols reports aggregate stock coverage. The CNEquity overlay does not support this inspection. Each job runs trusted Python in a fresh Worker with the service account's privileges. Submission fixes the entry source, parameters and interpreter. Keep dependencies, resources and market data stable. A successful execution may still contain warnings, rejected orders or no fills. Check `diagnostics` and the local CSVs. `show` reads saved artifacts without rerunning the strategy. A historical run can lack diagnostics.
 
 Compare the parameters Core sent in `runtime` with [RQAlpha's initialized settings](Configuration.md#checking-the-engine)
 in `engine_runtime`. Check `engine_runtime.stock_cost.min_commission` for the stock fee model's minimum.
 An unavailable observation is null. A failed run can include the engine's reason, run ID and artifact paths.
 If RQAlpha cannot parse its YAML configuration, the error reports the location when available and omits
 the configuration text. Inspect the local configuration before resubmitting the run.
+
+Add `--detach` to `backtest run` for a submission receipt. Record `data.run_id` with the root. Use `investorch backtest list --json` to locate existing tasks and `investorch backtest status "$RUN_ID" --json` to check one. `backtest wait "$RUN_ID" --timeout 60` ends when the job reaches a terminal state or the wait expires. A timeout, Ctrl+C or disconnection ends only this wait. Use `backtest cancel "$RUN_ID"` for explicit cancellation. Repeating cancellation returns the terminal record.
+
+`QUEUED` jobs start in FIFO order when a slot opens. A full waiting queue rejects new jobs. `RUNNING` jobs finish as `SUCCEEDED`, `FAILED` or `CANCELLED`. Following service loss, unfinished jobs become `INTERRUPTED` during recovery. Check artifacts before any new run. Older runs without `status.json` remain readable with `show`.
 
 ## Output and recovery
 

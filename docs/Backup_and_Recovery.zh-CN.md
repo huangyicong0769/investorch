@@ -4,6 +4,8 @@
 
 **先停止所有写入者。** 关闭 Web、终端客户端、脚本和后台任务，直到备份完成。ZIP 未加密，请私下保管。升级前另存一份停写后的完整实例目录。
 
+退出客户端后服务仍会运行。先看状态和排队任务，经授权后用 `service stop --wait` 等待任务和写入结束。备份、恢复、初始化及迁移不会自动停服。实例占用时会拒绝维护。核验独立 ZIP 无需打开实例。业务备份和完整备份均排除 `.investorch-service` 的端点、凭据与日志。恢复后首次查询将启动新服务。
+
 ## 选择备份范围
 
 | 内容 | `investorch backup create` | `investorch-agent backup create` |
@@ -24,6 +26,8 @@
 下例的 `ROOT` 是已初始化并停写的实例绝对路径。备份文件须在实例之外，目标文件不能已存在，父目录须存在。
 
 ```bash
+investorch service status --root "$ROOT" --json
+investorch service stop --wait --root "$ROOT" --json
 SAVE="$(mktemp -d)"
 investorch backup create --root "$ROOT" --output "$SAVE/business.zip"
 investorch backup verify "$SAVE/business.zip"
@@ -38,6 +42,8 @@ investorch portfolio list --include-archived --root "$SAVE/recovered" --json
 须已安装宿主且实例中有完整宿主状态。先确定是否确实需要在未加密的压缩包中保留敏感配置。下例采用默认脱敏设置。
 
 ```bash
+investorch service status --root "$ROOT" --json
+investorch service stop --wait --root "$ROOT" --json
 SAVE="$(mktemp -d)"
 investorch-agent backup create --root "$ROOT" --output "$SAVE/full.zip"
 investorch backup verify "$SAVE/full.zip"

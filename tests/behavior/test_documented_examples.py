@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from investorch.api import open_core
+from investorch.api import open_instance
 
 PROJECT = Path(__file__).resolve().parents[2]
 
@@ -60,7 +60,7 @@ def test_documented_business_examples(tmp_path):
         state = json.loads(data)["data"]["state"]
         assert state["cash"] == {"CNY": "8975.00"}
         assert state["holdings"][0]["total_cost"] == "1025.00"
-    config = open_core(root=changed).config
+    config = open_instance(root=changed)
     assert config["portfolio_tools.default_ledger_limit"] == 200
     assert config.state_dir == Path(changed).resolve() / "local/book"
     assert not (tmp_path / ".investorch").exists()

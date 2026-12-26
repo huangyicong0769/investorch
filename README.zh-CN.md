@@ -1,14 +1,14 @@
 # InvestOrch
 
-[English](README.md) · [命令参考](docs/CLI.md) · [Python API](docs/API.md) · [从 0.3.3 升级](docs/Upgrade.zh-CN.md)
+[English](README.md) · [命令参考](docs/CLI.md) · [Python API](docs/API.md) · [升级](docs/Upgrade.zh-CN.md)
 
 InvestOrch 在本地记录投资组合和流水，用 RQAlpha 做股票日频回测。可以在终端或支持 Shell 的 Agent 中调用 `investorch`，也可以在 Python 中导入 `investorch.api`。使用本地数据即可离线工作，无需配置模型账号。
 
-**从 0.3.3 升级时请先停写并私下保留整个旧实例的副本。** 0.4.0 的 `investorch` 无参数时显示帮助。原来的终端界面和 Web 客户端由独立包 `investorch-harness` 提供，启动命令改为 `investorch-agent`。`investorch backup create` 现在只备份业务数据。打开存量数据前请阅读[升级指南](docs/Upgrade.zh-CN.md)。
+**0.5.0 每个实例共用一个本地服务。** 首次业务请求用当前 Python 启动服务。关闭终端、退出 Harness 或切换虚拟环境后，服务和回测继续运行。请用 `investorch service status` 检查实例。升级前先停写并做[离线备份](docs/Upgrade.zh-CN.md)。配套客户端为 Harness 0.2.0、Skills 和 Codex 插件 0.3.0。
 
 ## 试记一笔交易
 
-支持 macOS 和 Linux 上的 Python 3.12–3.14。开发者可在仓库中运行 `uv sync --locked --dev`，然后执行 `source .venv/bin/activate`。使用本地构建的 wheel 时，执行 `uv tool install /绝对路径/investorch-0.4.1-py3-none-any.whl` 即可独立安装。
+支持 macOS 和 Linux 上的 Python 3.12–3.14。开发者可在仓库中运行 `uv sync --locked --dev`，然后执行 `source .venv/bin/activate`。使用本地构建的 wheel 时，执行 `uv tool install /绝对路径/investorch-0.5.0-py3-none-any.whl` 即可独立安装。
 
 示例在全新的临时目录中记录一笔虚构的已成交交易，全程不会发送订单。
 
@@ -23,6 +23,7 @@ printf '%s\n' '{"code":"600000","market":"SH","side":"BUY","quantity":"100","pri
     investorch portfolio trade "$P" --input - --root "$ROOT" --json
 investorch portfolio show "$P" --root "$ROOT" --json
 investorch portfolio ledger "$P" --limit 1 --root "$ROOT" --json
+investorch service stop --root "$ROOT" --json
 ```
 
 第二条流水完成后，现金应为 8,975.00 元，持仓 100 股，总成本 1,025.00 元。金额和数量使用十进制字符串，零费用也应明确填写。写入中断后先按组合 ID 查询流水，再判断是否需要重试。
@@ -34,6 +35,6 @@ investorch portfolio ledger "$P" --limit 1 --root "$ROOT" --json
 - **实例维护**包括只读诊断、显式接管、组合库升级和[离线备份与恢复](docs/Backup_and_Recovery.zh-CN.md)。默认实例为 `~/.investorch`，可用绝对路径 `--root` 指向独立实例。
 - **Agent 工作流**由 [investorch-skills](https://github.com/huangyicong0769/investorch-skills) 独立维护，直接使用公开命令。[InvestOrch Harness](https://github.com/huangyicong0769/investorch-harness) 维护原有 Agent 运行时、终端界面、Web 客户端和会话。
 
-用 `investorch version --json` 查看能力，`investorch portfolio --help` 查看组合命令，`investorch doctor --json` 检查业务实例。归档、记账和修改元数据请依次执行。本地 Shell 具有当前用户的文件权限，宿主应在写入或执行可信策略前取得确认。
+用 `investorch version --json` 查看能力，`investorch portfolio --help` 查看组合命令，`investorch doctor --json` 检查业务实例。服务在同一实例中依次处理归档、记账与元数据写入。本地 Shell 具有当前用户的文件权限，宿主应在写入或执行可信策略前取得确认。
 
-参见 [0.4.1 变更说明](docs/releases/0.4.1.zh-CN.md)、[测试](tests/README.md)、[发布](docs/Publishing.md)、[许可证](LICENSE)和[第三方声明](THIRD_PARTY_NOTICES.md)。RQAlpha 和 RQRisk 适用各自的许可条款。
+参见 [0.5.0 变更说明](docs/releases/0.5.0.zh-CN.md)、[测试](tests/README.md)、[发布](docs/Publishing.md)、[许可证](LICENSE)和[第三方声明](THIRD_PARTY_NOTICES.md)。RQAlpha 和 RQRisk 适用各自的许可条款。
