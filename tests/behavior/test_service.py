@@ -132,7 +132,18 @@ async def test_token_guard_and_unknown_receipts_do_not_replay(config, monkeypatc
         assert response.status_code == 200 and endpoint.token not in response.text
         response = await client.post("/v1/portfolio/list", headers=headers, json={})
         assert response.status_code == 409
+        # Bypass SDK preflight so the service itself must reject a nonempty, mismatched version.
+        response = await client.post(
+            "/v1/portfolio/create",
+            headers={**headers, "x-investorch-version": f"{endpoint.version}+different"},
+            json={"name": "incompatible", "base_currency": "CNY"},
+        )
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "VERSION_MISMATCH"
         headers["x-investorch-version"] = endpoint.version
+        response = await client.post("/v1/portfolio/list", headers=headers, json={"include_archived": True})
+        assert response.status_code == 200
+        assert response.json()["data"] == []
         response = await client.post(
             "/v1/backtest/submit",
             headers=headers,
