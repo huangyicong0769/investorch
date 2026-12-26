@@ -134,14 +134,17 @@ def test_no_start_permissions_mismatch_and_stale_discovery(config, tmp_path, mon
     assert owner["pid"] != os.getpid()
 
 
-async def test_token_guard_and_unknown_receipts_do_not_replay(config, monkeypatch):
+async def test_token_guard_and_unknown_receipts_do_not_replay(config, monkeypatch, caplog):
     endpoint = Endpoint(1, "start", transport.VERSION, 12345, "secret-token")
+    rejected = "rejected-fixture-token"
+    caplog.set_level("INFO", logger="investorch.service")
     app = create_app(Instance(config, TaskManager(config), endpoint))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
         headers = {"x-investorch-instance": endpoint.started_at}
-        for token in ("", "Bearer invalid"):
+        for token in ("", "Bearer " + rejected):
             response = await client.post("/v1/service/status", headers={**headers, "authorization": token}, json={})
             assert response.status_code == 403 and endpoint.token not in response.text
+            assert rejected not in response.text
         headers["authorization"] = "Bearer " + endpoint.token
         response = await client.post("/v1/service/status", headers=headers, json={})
         assert response.status_code == 200 and endpoint.token not in response.text
@@ -170,6 +173,9 @@ async def test_token_guard_and_unknown_receipts_do_not_replay(config, monkeypatc
             },
         )
         assert response.status_code == 422 and "untrusted" not in response.text
+    assert "service.status" in caplog.text
+    assert endpoint.token not in caplog.text
+    assert rejected not in caplog.text
     core = api.Client(config.root)
     core.service.start()
     original = httpx.Client.post
