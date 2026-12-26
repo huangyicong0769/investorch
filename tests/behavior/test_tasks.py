@@ -1,0 +1,309 @@
+"""Exercise FIFO scheduling, interpreter selection, cancellation and owner death."""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import hashlib
+import importlib.util
+import os
+import signal
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from investorch.api import AsyncClient, init_core
+from investorch.application.artifacts import artifact_directories, is_run_directory
+from investorch.backtest.errors import BacktestDataError, BacktestStrategyError
+from investorch.config import CoreConfig
+from investorch.config_schema import BusinessConfig
+from investorch.contracts.rpc import VERSION, ServiceError
+from investorch.service.tasks import TaskManager
+from tests.support.synthetic_bundle import STRATEGY, write_synthetic_bundle
+
+DATES = ("2025-01-06", "2025-01-10")
+BLOCK = """import time
+from pathlib import Path
+
+def init(context):
+    Path("entered").touch()
+    while not Path("release").exists():
+        time.sleep(.05)
+"""
+
+
+def _update(config: CoreConfig, **changes) -> CoreConfig:
+    values = config.public()
+    values["backtest"].update(changes)
+    return replace(config, _values=BusinessConfig.model_validate(values))
+
+
+@pytest.fixture
+def config(tmp_path, tmp_path_factory, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path_factory.getbasetemp() / ".mpl-cache"))
+    data = tmp_path / ".rqalpha"
+    data.mkdir()
+    (data / "config.yml").write_text("base:\n  rqdatac_uri: disabled\n", encoding="utf-8")
+    config = _update(init_core(root=tmp_path / "root"), max_workers=1, max_pending=2)
+    (config.workspace_dir / "strategy.py").write_text(STRATEGY, encoding="utf-8")
+    (config.workspace_dir / "block.py").write_text(BLOCK, encoding="utf-8")
+    write_synthetic_bundle(config.rqalpha_bundle_dir)
+    return config
+
+
+async def _until(check):
+    async with asyncio.timeout(120):
+        while not check():
+            await asyncio.sleep(0.05)
+
+
+async def _submit(manager, name="strategy.py"):
+    return (await manager.submit(name, *DATES))["run_id"]
+
+
+async def test_fifo_capacity_live_resize_and_reap_before_confirming_cancel(config):
+    manager = TaskManager(config)
+    await manager.start()
+    try:
+        first = await _submit(manager, "block.py")
+        second = await _submit(manager, "block.py")
+        third = await _submit(manager)
+        assert (await manager.status(first))["status"] == "RUNNING"
+        assert (await manager.status(second))["status"] == "QUEUED"
+        with pytest.raises(ServiceError) as error:
+            await _submit(manager)
+        assert error.value.code == "BACKTEST_QUEUE_FULL"
+        assert len((await manager.list())["runs"]) == 3
+        assert (await manager.cancel(third))["status"] == "CANCELLED"
+        fourth = await _submit(manager)
+        await _until((config.workspace_dir / "entered").exists)
+        pid = (await manager.status(first))["worker"]["pid"]
+        manager.configure(_update(config, max_workers=2, max_pending=0))
+        assert (await manager.status(second))["status"] == "RUNNING"
+        assert (await manager.status(fourth))["status"] == "QUEUED"
+        manager.configure(_update(config, max_workers=1, max_pending=0))
+        assert manager.diagnostics()["running"] == 2
+        assert manager.diagnostics()["queued"] == 1
+        with pytest.raises(ServiceError, match="slot"):
+            await _submit(manager)
+        cancelled, repeated = await asyncio.gather(manager.cancel(first), manager.cancel(first))
+        assert cancelled == repeated
+        assert cancelled["status"] == "CANCELLED" and cancelled["worker"]["pid"] == pid
+        if os.name == "posix":
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+        assert (await manager.status(fourth))["status"] == "QUEUED"
+        assert (await manager.show(first))["status"] == "CANCELLED"
+        await manager.close(force=True)
+        assert (await manager.cancel(second))["status"] == "CANCELLED"
+        assert (await manager.status(fourth))["status"] == "CANCELLED"
+    finally:
+        await manager.close(force=True)
+
+
+async def test_entry_snapshot_uses_resolved_defaults_and_current_sibling_dependencies(config):
+    manager = TaskManager(config)
+    workspace = config.workspace_dir
+    entry = workspace / "research" / "original.py"
+    entry.parent.mkdir()
+    helper = entry.with_name("helper_local.py")
+    helper.write_text("size = 300\n", encoding="utf-8")
+    resource = entry.with_name("factor.txt")
+    resource.write_text("3", encoding="utf-8")
+    source = (
+        "import helper_local, pathlib, sys\n"
+        "here = pathlib.Path(sys._getframe().f_code.co_filename)\n"
+        "assert here.name == 'original.py'\n"
+        "factor = int(here.with_name('factor.txt').read_text())\n"
+        "__config__ = {'extra': {'context_vars': {'turn': 0}}}\n"
+        + STRATEGY.replace("context.turn = 0", "pass").replace("100", "helper_local.size * factor")
+    )
+    entry.write_text(source, encoding="utf-8")
+    await manager.start()
+    try:
+        blocked = await _submit(manager, "block.py")
+        queued = await _submit(manager, "research/original.py")
+        assert (await manager.status(queued))["status"] == "QUEUED"
+        entry.write_text(STRATEGY.replace("100", "200"), encoding="utf-8")
+        helper.write_text("size = 100\n", encoding="utf-8")
+        resource.write_text("1", encoding="utf-8")
+        updated = _update(
+            config, artifact_dir="new/output", default_initial_cash=23456, python_executable=str(workspace / "missing")
+        )
+        manager.configure(updated)
+        await manager.cancel(blocked)
+        later = await _submit(manager)
+        await manager.close()
+    finally:
+        await manager.close(force=True)
+    reopened = TaskManager(updated)
+    await reopened.start()
+    saved = await reopened.show(queued)
+    assert saved["status"] == "SUCCEEDED"
+    assert saved["request"]["submitted"]["initial_cash"] is None
+    assert saved["request"]["initial_cash"] == saved["summary"]["STOCK"] == 1000000
+    assert saved["summary"]["strategy_file"] == "research/original.py"
+    assert saved["summary"]["strategy_name"] == "original"
+    assert saved["worker"]["strategy_sha256"] == hashlib.sha256(source.encode()).hexdigest()
+    assert saved["worker"]["python_executable"] == sys.executable
+    assert saved["request"]["strategy_sha256"] == saved["worker"]["strategy_sha256"]
+    with (workspace / saved["artifacts"]["trades"]).open(newline="", encoding="utf-8") as stream:
+        assert [row["last_quantity"] for row in csv.DictReader(stream)] == ["100", "100"]
+    assert is_run_directory(config.backtest_artifact_dir / queued)
+    assert artifact_directories(updated) == (updated.backtest_artifact_dir, config.backtest_artifact_dir)
+    assert len((await reopened.list())["runs"]) == 3
+    assert (await reopened.show(later))["request"]["initial_cash"] == 23456
+    with pytest.raises(ServiceError, match="python_executable"):
+        await reopened.result(later)
+    assert (await reopened.status(later))["worker"] is None
+    assert await reopened.cancel(queued) == await reopened.status(queued)
+
+
+async def test_changed_copy_is_rejected_and_errors_keep_original_path(config):
+    manager = TaskManager(config)
+    await manager.start()
+    first = await _submit(manager)
+    (config.backtest_artifact_dir / first / "strategy.py").write_text("raise AssertionError()", encoding="utf-8")
+    strategy = config.workspace_dir / "bad.py"
+    strategy.write_text("def init(context):\n    raise RuntimeError('fixture')\n", encoding="utf-8")
+    failed = await _submit(manager, "bad.py")
+    strategy.unlink()
+    await manager.close()
+    with pytest.raises(ServiceError, match="submitted bytes"):
+        await manager.result(first)
+    with pytest.raises(BacktestStrategyError, match=r"bad\.py:2"):
+        await manager.result(failed)
+    assert (await manager.show(failed))["diagnostics"]["status"] == "failed"
+    (config.workspace_dir / ".investorch-backtests.json").write_text('{"directories":["../escape"]}', encoding="utf-8")
+    with pytest.raises(BacktestDataError):
+        await manager.status(first)
+
+
+async def test_two_interpreters_missing_core_and_no_fallback(config, tmp_path):
+    # An independent B environment can be provided for release qualification.
+    # CI can share read-only dependencies and add one local module offline.
+    empty = tmp_path / "empty"
+    subprocess.run(["uv", "venv", "--python", sys.executable, str(empty)], check=True)
+    binary = Path("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    chosen = os.environ.get("INVESTORCH_TEST_WORKER_PYTHON")
+    if chosen is None:
+        second = tmp_path / "second"
+        subprocess.run(["uv", "venv", "--python", sys.executable, str(second)], check=True)
+        python = second / binary
+        site = Path(
+            subprocess.check_output(
+                [python, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True
+            ).strip()
+        )
+        import sysconfig
+
+        (site / "runtime.pth").write_text(
+            f"import site; site.addsitedir({sysconfig.get_path('purelib')!r})\n", encoding="utf-8"
+        )
+        (site / "only_in_b.py").write_text("shares = 100\n", encoding="utf-8")
+    else:
+        python = Path(chosen)
+    assert importlib.util.find_spec("only_in_b") is None
+    (config.workspace_dir / "uses_b.py").write_text(
+        "from only_in_b import shares\n" + STRATEGY.replace("100", "shares"), encoding="utf-8"
+    )
+    client = AsyncClient(config.root)
+    await client.settings.update_many({"backtest.python_executable": str(python), "backtest.max_workers": 1})
+    try:
+        service = (await client.service.status())["service"]
+        isolated = (await client.backtests.submit("uses_b.py", *DATES))["run_id"]
+        await client.settings.update_many({}, reset_keys=["backtest.python_executable"])
+        original = (await client.backtests.submit("strategy.py", *DATES))["run_id"]
+        await client.settings.update_many({"backtest.python_executable": str(empty / binary)})
+        missing = (await client.backtests.submit("strategy.py", *DATES))["run_id"]
+        status = await client.backtests.wait(missing, timeout=120)
+        from_b = await client.backtests.show(isolated)
+        from_a = await client.backtests.show(original)
+        assert from_b["status"] == from_a["status"] == "SUCCEEDED"
+        assert from_b["worker"]["python_executable"] == str(python)
+        assert from_a["worker"]["python_executable"] == service["python_executable"] == sys.executable
+        assert len({from_a["worker"]["pid"], from_b["worker"]["pid"], service["pid"], os.getpid()}) == 4
+        assert from_b["worker"]["core_version"] == from_a["worker"]["core_version"] == VERSION
+        assert from_b["worker"]["rqalpha_version"] == from_a["worker"]["rqalpha_version"] == "6.4.2"
+        assert from_b["summary"]["cash"] == from_a["summary"]["cash"]
+        assert importlib.util.find_spec("only_in_b") is None
+        assert status["worker"]["python_executable"] == str(empty / binary)
+        assert status["worker"]["core_version"] is None
+        assert status["status"] == "FAILED" and "requires investorch" in status["error"]["message"]
+        assert (await client.service.status())["service"] == service
+    finally:
+        await client.service.stop(force=True)
+
+
+async def test_crash_recovery_fences_the_writer_and_preserves_legacy_runs(config):
+    legacy = config.backtest_artifact_dir / ("a" * 32)
+    legacy.mkdir(parents=True)
+    (legacy / "request.json").write_text("{}", encoding="utf-8")
+    client = AsyncClient(config.root)
+    await client.settings.update_many({"backtest.max_workers": 1})
+    try:
+        running = (await client.backtests.submit("block.py", *DATES))["run_id"]
+        queued = (await client.backtests.submit("strategy.py", *DATES))["run_id"]
+        await _until((config.workspace_dir / "entered").exists)
+        owner = (await client.service.status())["service"]["pid"]
+        entries = (await client.backtests.list())["runs"]
+        assert {entry["status"] for entry in entries} == {"RUNNING", "QUEUED"}
+        pid = (await client.backtests.status(running))["worker"]["pid"]
+        with pytest.raises(ServiceError) as timeout:
+            await client.backtests.wait(running, timeout=0)
+        assert timeout.value.code == "WAIT_TIMEOUT"
+        waiting = asyncio.create_task(client.backtests.wait(running))
+        await asyncio.sleep(0.1)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        assert (await client.backtests.status(running))["status"] == "RUNNING"
+        os.kill(owner, signal.SIGKILL if os.name == "posix" else signal.SIGTERM)
+        # Do not replay an uncertain request. Wait for the dead endpoint to retire.
+        async with asyncio.timeout(20):
+            while (await client.service.status())["state"] != "stopped":
+                await asyncio.sleep(0.05)
+        after = await client.backtests.list()
+        assert (await client.service.status())["service"]["pid"] != owner
+        assert {e["run_id"] for e in after["runs"]} == {running, queued}
+        assert all(e["status"] == "INTERRUPTED" for e in after["runs"])
+        assert not (legacy / "status.json").exists()
+        if os.name == "posix":
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+        (config.workspace_dir / "release").touch()
+        await asyncio.sleep(0.2)
+        for entry in entries:
+            assert not (config.backtest_artifact_dir / entry["run_id"] / "summary.json").exists()
+        await client.service.restart()
+        assert await client.backtests.list() == after
+    finally:
+        await client.service.stop(force=True)
+
+
+async def test_cancel_as_the_worker_finishes_keeps_one_terminal_state_and_saved_output(config):
+    # The business output is complete, but the Worker may still be exiting.
+    source = (
+        "import atexit, time\n"
+        "from pathlib import Path\n"
+        "def pause_exit():\n"
+        "    Path('finishing').touch()\n"
+        "    time.sleep(0.25)\n"
+        "atexit.register(pause_exit)\n" + STRATEGY
+    )
+    (config.workspace_dir / "finish.py").write_text(source, encoding="utf-8")
+    manager = TaskManager(config)
+    await manager.start()
+    try:
+        run_id = await _submit(manager, "finish.py")
+        await _until((config.workspace_dir / "finishing").exists)
+        cancelled, _, again = await asyncio.gather(manager.cancel(run_id), manager.close(), manager.cancel(run_id))
+        assert cancelled == again == await manager.status(run_id)
+        assert cancelled["status"] in {"SUCCEEDED", "CANCELLED"}
+        assert (await manager.show(run_id))["summary"]["strategy_file"] == "finish.py"
+    finally:
+        await manager.close(force=True)

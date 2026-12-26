@@ -49,3 +49,72 @@ directory is the Workspace. Keep modules, resources, market data and
 external RQAlpha settings stable until the run finishes. They remain
 live dependencies. Read `engine_runtime.json` for observations after
 module initialization and the native log for execution diagnostics.
+
+## Selecting and checking the Worker
+
+Set `backtest.python_executable` to an absolute Python path on the service
+host. Reset the key to use the service interpreter. Use a dedicated
+environment with the same Core version, Python 3.12–3.14 and RQAlpha
+6.4.2. Isolated Python startup ignores user site packages and
+`PYTHONPATH`. Install the dependencies in that environment. The
+service passes a single command through a private pipe. The process
+checks the executable and package versions before importing the
+engine. A missing or incompatible environment fails that run.
+
+Inspect `backtest status RUN_ID` for the selected `python_executable`
+and the Worker's observed `worker.python_executable`,
+`worker.python_version`, `worker.pid`, `worker.core_version` and
+`worker.rqalpha_version`. A null worker means the service has no
+observation yet. `worker.strategy_sha256` identifies the bytes read by
+the Worker. A mismatch with the submitted hash stops execution. Check
+the task's `status` for success. The Worker stage alone cannot establish
+a successful backtest.
+
+## Queue and recovery
+
+The service atomically replaces `status.json` for each transition.
+Accepted jobs start in `QUEUED`, then enter `RUNNING` when a slot is
+assigned. The final states are `SUCCEEDED`, `FAILED`, `CANCELLED` and
+`INTERRUPTED`. A full queue rejects submissions without allocating a
+run. Setting `backtest.max_pending` to zero permits immediate starts
+only. Cancelling a waiting job frees its slot. Cancelling a running job
+returns after the process exits. A wait timeout or disconnection leaves
+the job in its current state.
+
+The service retains process handles and active requests in memory.
+History is read from the Workspace. `.investorch-backtests.json`
+records the relative output directories used by accepted jobs, including
+those before a change to `backtest.artifact_dir`. Keep this file with
+the results when moving a Workspace. Legacy runs without `status.json`
+remain accessible with `backtest show` in their configured directory.
+
+The Worker watches its private pipe for owner exit. On Unix it inherits
+the open instance locks so another writer cannot take over before exit.
+Recovery also acquires an exclusive per-run file lock. A late Worker
+checks for `RUNNING` under that same lock before producing output. On
+restart the service marks unfinished jobs `INTERRUPTED`. It never queues
+them again. Trusted strategies can launch their own processes or write
+to other locations. Process isolation does not sandbox strategy code.
+
+## Reproducing the integrated checks
+
+The suite creates isolated temporary roots and a synthetic market bundle.
+For an independent B installation, these commands use the locked source
+checkout for both environments and add a test module only in B.
+
+```sh
+uv sync --locked --dev
+tmp=$(mktemp -d)
+UV_PROJECT_ENVIRONMENT="$tmp/b" uv sync --locked --no-dev --python 3.12
+printf 'shares = 100\n' > "$tmp/b/lib/python3.12/site-packages/only_in_b.py"
+INVESTORCH_TEST_WORKER_PYTHON="$tmp/b/bin/python" uv run --locked pytest tests/behavior/test_tasks.py
+```
+
+Without that variable, CI builds an offline second interpreter sharing
+the installed runtime dependencies and adds its own local module.
+Checks cover the 1-running/2-pending case, changes to both limits,
+repeated cancellation, completion races, independent interpreters, a
+missing package, a modified entry point, changed adjacent files, real
+100-share buy and sell fills, and service death during execution.
+The local runtime tests exercise macOS. Windows lock, process and
+Loopback behavior require separate qualification on Windows.
