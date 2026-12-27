@@ -316,6 +316,7 @@ async def test_two_interpreters_missing_core_and_no_fallback(config, tmp_path):
         (site / "only_in_b.py").write_text("shares = 100\n", encoding="utf-8")
     else:
         python = Path(chosen)
+    version_b = subprocess.check_output([python, "-I", "--version"], text=True, timeout=15).strip()
     assert importlib.util.find_spec("only_in_b") is None
     (config.workspace_dir / "uses_b.py").write_text(
         "from only_in_b import shares\n" + STRATEGY.replace("100", "shares"), encoding="utf-8"
@@ -339,6 +340,12 @@ async def test_two_interpreters_missing_core_and_no_fallback(config, tmp_path):
         from_a = await client.backtests.show(original)
         assert from_b["status"] == "SUCCEEDED", from_b["error"]
         assert from_a["status"] == "SUCCEEDED", from_a["error"]
+        assert service["python"] == sys.version.split()[0]
+        assert from_a["worker"]["python_version"] == service["python"]
+        assert from_b["worker"]["python_version"] == version_b.removeprefix("Python ")
+        # The selection recorded on each completed task survives later changes to the default.
+        assert (await client.backtests.status(isolated))["python_executable"] == str(python)
+        assert (await client.backtests.status(original))["python_executable"] == sys.executable
         assert from_b["worker"]["python_executable"] == str(python)
         assert from_a["worker"]["python_executable"] == service["python_executable"] == sys.executable
         assert len({from_a["worker"]["pid"], from_b["worker"]["pid"], service["pid"], os.getpid()}) == 4
@@ -346,6 +353,8 @@ async def test_two_interpreters_missing_core_and_no_fallback(config, tmp_path):
         for run in (from_b, from_a):
             assert run["worker"]["rqalpha_version"] == run["request"]["engine_version"] == version("rqalpha")
         assert from_b["summary"]["cash"] == from_a["summary"]["cash"]
+        assert status["python_executable"] == str(empty / binary)
+        assert status["worker"]["python_version"] == service["python"]
         assert status["worker"]["python_executable"] == str(empty / binary)
         assert status["worker"]["core_version"] is None
         assert status["status"] == "FAILED" and "requires investorch" in status["error"]["message"]
