@@ -64,6 +64,9 @@ class BacktestRuntimeConfig(ConfigSection):
 
 
 class BacktestConfig(BacktestRuntimeConfig):
+    python_executable: NonEmptyString | None = hot(None)
+    max_workers: PositiveInt = hot(3)
+    max_pending: Annotated[int, Field(ge=0)] = hot(100)
     use_cnequity: bool = restart(False)
     rqalpha_bundle_dir: NonEmptyString = restart(".rqalpha/bundle")
     artifact_dir: NonEmptyString = hot("backtests")

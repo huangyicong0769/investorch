@@ -2,7 +2,7 @@
 
 ## Purpose and layering
 
-Use [open_core](API.md) to obtain the asynchronous `core.portfolios` service.
+Use [AsyncClient(root)](API.md) for asynchronous `core.portfolios` calls or `Client(root)` for synchronous calls.
 The CLI and optional host use this service through shared request adapters. The service validates
 preconditions and constructs ledger entries. Domain functions validate and project economic facts.
 Storage owns SQLite transactions and the materialized projections.
@@ -69,11 +69,7 @@ command time even if a competing write changed the account location.
 
 ## Coordination between callers
 
-Each service instance holds its own asynchronous mutation lock until a submitted write finishes,
-even if its caller cancels the request. A cancelled operation may have committed. The SQLite
-transaction covers one ledger operation and its projections. Keep independent writers sequential when archiving,
-renaming and recording entries. A check made in one process may become stale before a later write.
-If a receipt is missing, compare the ledger before considering another submission.
-
-The CLI and Agent adapters reject one-sided transfer corrections. The retained low-level Python
-interfaces require callers to preserve the pair.
+The instance service serializes archive, metadata and ledger writes across clients. SQLite transactions
+cover entries and projections. A disconnected caller can still have a committed write. Check the
+ledger before deciding whether to resubmit. Stop older direct writers before adopting the service.
+The CLI and Agent adapters reject one-sided transfer corrections. Offline repair must preserve the pair.

@@ -141,7 +141,7 @@ def add_commands(commands) -> None:
         )
 
 
-async def execute(args: argparse.Namespace, core: api.Core) -> dict:
+async def execute(args: argparse.Namespace, core: api.AsyncClient) -> dict:
     action = args.action
     ops = core.portfolios
     try:
@@ -156,7 +156,9 @@ async def execute(args: argparse.Namespace, core: api.Core) -> dict:
                 ]
             return result
         if action == "ledger":
-            return await requests.get_portfolio_ledger(ops, args.portfolio_id, args.limit, config=core.config)
+            return await requests.get_portfolio_ledger(
+                ops, args.portfolio_id, args.limit, config=await core.settings.snapshot()
+            )
         if action in {"show", "archive", "restore"}:
             function = {
                 "show": requests.get_portfolio,

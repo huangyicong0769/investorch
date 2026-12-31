@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import tempfile
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -103,6 +104,7 @@ class CoreConfig:
     _values: BusinessConfig
     _source: bytes | None = field(repr=False)
     archive_exclusions: tuple[str, ...] = ()
+    restart_required: tuple[str, ...] = field(default=(), compare=False)
 
     @classmethod
     def load(cls, root: str | Path | None = None) -> CoreConfig:
@@ -131,6 +133,7 @@ class CoreConfig:
                     "investorch.toml",
                     "mcp.toml",
                     "manifest.json",
+                    ".investorch-service",
                 ):
                     raise ConfigError(f"{key} conflicts with a reserved instance or archive file.")
                 if resolved.exists() and not resolved.is_dir():
@@ -189,6 +192,14 @@ class CoreConfig:
         data = parse_toml(self._source) if self._source is not None else {}
         return [f"{k}.{name}" for k in BusinessConfig.model_fields for name in data.get(k, {})]
 
+    def saved(self) -> CoreConfig:
+        """Return saved values from the same revision, including pending restart changes."""
+        return replace(CoreConfig.from_bytes(self.root, self._source), restart_required=self.restart_required)
+
+    @property
+    def revision(self) -> str:
+        return hashlib.sha256(self._source or b"").hexdigest()
+
     def snapshot(self) -> CoreConfig:
         return self
 
@@ -197,53 +208,37 @@ class CoreConfig:
 
     def check_current(self):
         if read_bytes(self.root_config_path) != self._source:
-            raise ConfigChangedError("core.toml changed outside this instance. Reopen the instance before saving.")
+            raise ConfigChangedError("core.toml changed outside this instance. Run config reload before saving.")
 
 
-class CoreSettings:
-    """Validate the entire change before atomically publishing it."""
-
-    def __init__(self, config: CoreConfig):
-        self.config = config
-
-    @staticmethod
-    def schema() -> dict:
-        return BusinessConfig.model_json_schema()
-
-    def update_many(self, changes: dict[str, Any], *, reset_keys: list[str] | None = None) -> CoreConfig:
-        from investorch.maintenance.lock import maintenance_lock
-
-        config = self.config
-        if config._source is None:
-            raise InstanceError("Initialize or adopt the instance before saving settings.")
-        keys = [*changes, *(reset_keys or [])]
-        if not keys or len(keys) != len(set(keys)):
-            raise ConfigError("Provide distinct fields to set or reset.")
-        updated = config.public()
-        defaults = BusinessConfig().model_dump()
-        for key in keys:
-            section, _, leaf = key.partition(".")
-            if section not in updated or leaf not in updated[section]:
-                raise ConfigError("Unknown configuration field.")
-            if section == "paths":
-                raise ConfigError("Workspace and state changes require an offline data move.")
-            updated[section][leaf] = changes[key] if key in changes else defaults[section][leaf]
-        validated = _validate(updated)
-        document = tomlkit.parse(config._source.decode("utf-8"))
-        for key in keys:
-            section, leaf = key.split(".")
-            if key in changes:
-                if section not in document:
-                    document[section] = tomlkit.table()
-                document[section][leaf] = changes[key]
-            elif section in document and leaf in document[section]:
-                del document[section][leaf]
-        encoded = tomlkit.dumps(document).encode("utf-8")
-        result = CoreConfig.from_bytes(config.root, encoded)
-        if result._values != validated:
-            raise ConfigError("Settings failed the TOML round-trip check.")
-        with maintenance_lock(config.root):
-            config.check_current()
-            write_private(config.root_config_path, encoded, replace=True)
-        self.config = result
-        return result
+def prepare_settings(config: CoreConfig, changes: dict[str, Any], *, reset_keys: list[str] | None = None) -> CoreConfig:
+    """Validate a complete TOML round trip before the service publishes it."""
+    if config._source is None:
+        raise InstanceError("Initialize or adopt the instance before saving settings.")
+    keys = [*changes, *(reset_keys or [])]
+    if not keys or len(keys) != len(set(keys)):
+        raise ConfigError("Provide distinct fields to set or reset.")
+    updated = config.public()
+    defaults = BusinessConfig().model_dump()
+    for key in keys:
+        section, _, leaf = key.partition(".")
+        if section not in updated or leaf not in updated[section]:
+            raise ConfigError("Unknown configuration field.")
+        if section == "paths":
+            raise ConfigError("Workspace and state changes require an offline data move.")
+        updated[section][leaf] = changes[key] if key in changes else defaults[section][leaf]
+    validated = _validate(updated)
+    document = tomlkit.parse(config._source.decode("utf-8"))
+    for key in keys:
+        section, leaf = key.split(".")
+        if key in changes and changes[key] is not None:
+            if section not in document:
+                document[section] = tomlkit.table()
+            document[section][leaf] = changes[key]
+        elif section in document and leaf in document[section]:
+            del document[section][leaf]
+    encoded = tomlkit.dumps(document).encode("utf-8")
+    result = CoreConfig.from_bytes(config.root, encoded)
+    if result._values != validated:
+        raise ConfigError("Settings failed the TOML round-trip check.")
+    return result

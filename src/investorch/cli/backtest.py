@@ -2,10 +2,6 @@
 
 import argparse
 import json
-import os
-import sys
-from collections.abc import Iterator
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from typing import Any
 
 from pydantic import ValidationError
@@ -13,6 +9,7 @@ from pydantic import ValidationError
 from investorch.backtest.errors import ENGINE_CAUSE, BacktestDataError, BacktestStrategyError
 from investorch.backtest.parameters import BacktestOverrides
 from investorch.cli.common import CliError, read_object
+from investorch.contracts.rpc import ServiceError
 
 
 def add_commands(subparsers) -> None:
@@ -29,8 +26,15 @@ def add_commands(subparsers) -> None:
     run = actions.add_parser(
         "run",
         help="Run a trusted Workspace strategy and save the result",
-        description="Execute trusted Python code in this process. Keep the strategy and data unchanged until it finishes.",
+        description="Run the submitted entry snapshot in a dedicated Worker. Keep its dependencies and data stable.",
     )
+    run.add_argument("--detach", action="store_true", help="Return the accepted run ID without waiting")
+    actions.add_parser("list", help="List saved tasks in this instance")
+    for command in ("status", "wait", "cancel"):
+        task = actions.add_parser(command, help=f"{command.capitalize()} a backtest by ID")
+        task.add_argument("run_id", metavar="RUN_ID")
+        if command == "wait":
+            task.add_argument("--timeout", type=float, help="Stop waiting after this many seconds without cancelling")
     run.add_argument("strategy_path", metavar="FILE", help="Python strategy relative to the Workspace")
     run.add_argument("--start", required=True, metavar="DATE", help="First day in YYYY-MM-DD format")
     run.add_argument("--end", required=True, metavar="DATE", help="Last day in YYYY-MM-DD format")
@@ -45,62 +49,34 @@ def add_commands(subparsers) -> None:
     show.add_argument("run_id", metavar="RUN_ID", help="ID returned by backtest run")
 
 
-def _flush_stdout() -> None:
-    sys.stdout.flush()
-    if os.name == "posix":
-        # A native dependency's buffered printf can otherwise appear after
-        # the JSON document when the C runtime flushes at process exit.
-        import ctypes
-
-        ctypes.CDLL(None).fflush(None)
-
-
-@contextmanager
-def _isolate_output(*, json_mode: bool) -> Iterator[None]:
-    # RQAlpha's default stderr traceback prints strategy frame locals. Both
-    # CLI formats use the bounded diagnostics and native execution log.
-    with open(os.devnull, "w", encoding="utf-8") as sink, redirect_stderr(sink):
-        if not json_mode:
-            yield
-            return
-        # Strategy code can also bypass Python streams and write to fd 1.
-        _flush_stdout()
-        original = os.dup(1)
-        try:
-            os.dup2(sink.fileno(), 1)
-            with redirect_stdout(sink):
-                yield
-        finally:
-            try:
-                _flush_stdout()
-            finally:
-                os.dup2(original, 1)
-                os.close(original)
-
-
 def execute(args: argparse.Namespace, core) -> dict[str, Any]:
     action = args.backtest_action
-    with _isolate_output(json_mode=args.json):
-        try:
-            if action == "inspect":
-                return core.backtests.inspect(args.symbols)
-            if action == "show":
-                return core.backtests.show(args.run_id)
-            parameters = None
-            if args.parameters is not None:
-                parameters = BacktestOverrides.model_validate(read_object(args.parameters))
-            return core.backtests.run(
-                args.strategy_path,
-                args.start,
-                args.end,
-                initial_cash=args.initial_cash,
-                benchmark=args.benchmark,
-                parameters=parameters,
-            )
-        except CliError:
-            raise
-        except Exception as error:
-            raise _failure(action, error) from error
+    api = core.backtests
+    try:
+        if action == "inspect":
+            return api.inspect(args.symbols)
+        if action == "list":
+            return api.list()
+        if action == "wait":
+            return api.wait(args.run_id, timeout=args.timeout)
+        if action in {"status", "cancel", "show"}:
+            return getattr(api, action)(args.run_id)
+        parameters = None
+        if args.parameters is not None:
+            parameters = BacktestOverrides.model_validate(read_object(args.parameters))
+        method = api.submit if args.detach else api.run
+        return method(
+            args.strategy_path,
+            args.start,
+            args.end,
+            initial_cash=args.initial_cash,
+            benchmark=args.benchmark,
+            parameters=parameters,
+        )
+    except (CliError, ServiceError):
+        raise
+    except Exception as error:
+        raise _failure(action, error) from error
 
 
 def _failure(action: str, error: Exception) -> CliError:
@@ -120,7 +96,7 @@ def _failure(action: str, error: Exception) -> CliError:
         message = str(error).replace("inspect_rqalpha_data", "backtest inspect")
         return CliError("BACKTEST_INPUT_INVALID", message, details=details)
     if isinstance(error, FileNotFoundError) and not details and action != "inspect":
-        if action == "show":
+        if action in {"show", "status", "wait", "cancel"}:
             return CliError("BACKTEST_NOT_FOUND", "No saved backtest with this run ID.", exit_code=3)
         return CliError("STRATEGY_NOT_FOUND", "Strategy file not found in the Workspace.", exit_code=3)
     code = "BACKTEST_FAILED"

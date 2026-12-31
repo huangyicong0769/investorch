@@ -8,7 +8,6 @@ from pathlib import Path, PurePosixPath
 from investorch.config import CoreConfig, read_bytes, write_private
 from investorch.filesystem import within
 from investorch.maintenance.instance import DEFAULT_JOB_DIR
-from investorch.maintenance.lock import maintenance_lock
 
 EXCLUSIONS_FILE = "workspace-exclusions.json"
 
@@ -68,16 +67,15 @@ def reservations(config: CoreConfig, raw: bytes | None) -> set[str]:
 def reserve_workspace_path(config: CoreConfig, value: str) -> None:
     """Remember a private job directory, including paths from earlier client settings."""
     resolved = _validate(config, value).relative_to(config.workspace_dir).as_posix()
-    with maintenance_lock(config.root):
-        config.check_current()
-        if not config.root_config_path.is_file() or not config.portfolio_db.is_file():
-            raise BackupError("Initialize or adopt the business instance before reserving paths.")
-        path = config.state_dir / EXCLUSIONS_FILE
-        current = reservations(config, read_bytes(path, follow_links=False))
-        # Keep old output private even if the user later repoints the link.
-        updated = current | ({value, resolved} - {DEFAULT_JOB_DIR})
-        if updated != current:
-            write_private(path, (json.dumps(sorted(updated)) + "\n").encode(), replace=path.exists())
+    config.check_current()
+    if not config.root_config_path.is_file() or not config.portfolio_db.is_file():
+        raise BackupError("Initialize or adopt the business instance before reserving paths.")
+    path = config.state_dir / EXCLUSIONS_FILE
+    current = reservations(config, read_bytes(path, follow_links=False))
+    # Keep old output private even if the user later repoints the link.
+    updated = current | ({value, resolved} - {DEFAULT_JOB_DIR})
+    if updated != current:
+        write_private(path, (json.dumps(sorted(updated)) + "\n").encode(), replace=path.exists())
 
 
 def exclusions(config: CoreConfig, jobs: set[str], *, full: bool, exclude_artifacts: bool) -> dict[Path, str]:

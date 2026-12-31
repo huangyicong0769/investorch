@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -25,7 +24,9 @@ def check_package() -> str:
     assert Path(investorch.__file__).resolve().parent == location
     assert location.parent.name == "site-packages" and not (location / "pyproject.toml").is_file()
     assert metadata["Name"] == "investorch" and metadata["Author"] == "InvestOrch contributors"
-    assert metadata["License-Expression"] == "Apache-2.0"
+    license_text = package.read_text("licenses/LICENSE")
+    expression = metadata["License-Expression"]
+    assert license_text and f"SPDX-License-Identifier: {expression}" in license_text.splitlines()
     assert set(metadata.get_all("License-File") or []) == {"LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"}
     urls = dict(value.split(", ", 1) for value in metadata.get_all("Project-URL") or [])
     homepage = "https://github.com/huangyicong0769/investorch"
@@ -35,17 +36,8 @@ def check_package() -> str:
     assert {e.name: e.value for e in package.entry_points if e.group == "console_scripts"} == {
         "investorch": "investorch.cli:entrypoint"
     }
-    assert {re.split(r"[<=>!~; ]", item, maxsplit=1)[0].lower() for item in package.requires or []} == {
-        "logbook",
-        "numpy",
-        "pydantic",
-        "pyyaml",
-        "rqalpha",
-        "tomlkit",
-    }
     assert not any(
-        importlib.util.find_spec(name)
-        for name in ("agents", "openai", "fastapi", "textual", "investorch_harness", "cnequity")
+        importlib.util.find_spec(name) for name in ("agents", "openai", "textual", "investorch_harness", "cnequity")
     )
     assert {"rqalpha", "pandas", "numpy"}.isdisjoint(sys.modules)
     assert all(hasattr(api, key) for key in api.__all__)
@@ -145,6 +137,9 @@ def qualify(directory: Path) -> dict:
         assert moved["states"][identity]["holdings"][0]["total_cost"] == "512.495"
         assert portfolio("ledger", identity)["entries"][-1]["payload"]["transferred_cost"] == "512.495"
     latest = portfolio("ledger", pid, "--limit", "2")
+    service = business("service", "status")
+    assert service["state"] == "running" and service["service"]["pid"] != os.getpid()
+    assert business("service", "stop")["state"] == "stopped"
     output = directory / "business.zip"
     assert json.loads(run("backup", "create", "--output", str(output)))["manifest"]["scope"] == "core"
     assert json.loads(run("backup", "verify", str(output)))["verified"] is True
@@ -152,7 +147,10 @@ def qualify(directory: Path) -> dict:
     assert json.loads(run("backup", "restore", str(output), "--destination", str(recovered)))["restored"]
     assert portfolio("ledger", pid, "--limit", "2", "--root", str(recovered)) == latest
     assert portfolio("show", target, "--root", str(recovered))["state"] == moved["states"][target]
+    assert business("service", "stop", "--root", str(recovered))["state"] == "stopped"
     assert {p.relative_to(root).as_posix() for p in root.rglob("*")} == {
+        ".investorch-service",
+        ".investorch-service/service.log",
         "state",
         "workspace",
         "core.toml",
@@ -166,7 +164,13 @@ def qualify(directory: Path) -> dict:
 def main():
     assert not (Path.cwd() / "pyproject.toml").exists() and not (Path.cwd() / "src").exists()
     with tempfile.TemporaryDirectory(prefix="investorch-smoke-") as temp:
-        print(json.dumps(qualify(Path(temp).resolve()), sort_keys=True))
+        from investorch.api import Client
+
+        try:
+            print(json.dumps(qualify(Path(temp).resolve()), sort_keys=True))
+        finally:
+            for path in Path(temp).rglob(".investorch-service/endpoint.json"):
+                Client(path.parent.parent).service.stop(force=True)
 
 
 if __name__ == "__main__":

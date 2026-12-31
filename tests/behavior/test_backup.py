@@ -40,10 +40,11 @@ def host_files(config):
 
 
 async def test_business_snapshot_excludes_private_files_and_restores_economics(tmp_path):
-    core = api.init_core(root=tmp_path / "app", state="data/ledger", workspace="my files")
+    config = api.init_core(root=tmp_path / "app", state="data/ledger", workspace="my files")
+    core = api.AsyncClient(config.root)
     item = await core.portfolios.create(name="Research", base_currency="CNY")
     await core.portfolios.initialize(item.id, cash=Decimal("123.04"), source="manual")
-    config = core.settings.update_many(
+    config = await core.settings.update_many(
         {"cnequity.config_path": "my files/provider.toml", "backtest.rqalpha_bundle_dir": "my files/market"}
     )
     host_files(config)
@@ -52,13 +53,16 @@ async def test_business_snapshot_excludes_private_files_and_restores_economics(t
     write(config.state_dir / "logs/log.txt")
     write(config.state_dir / "migration-archives/old.zip")
     for job in ("cache", "previous/job", ".investorch-processes"):
-        api.reserve_workspace_path(config, job)
+        await core.settings.reserve_workspace_path(job)
         write(config.workspace_dir / job / "secret")
     write(config.workspace_dir / "strategy.py", b"pass")
     write(config.backtest_artifact_dir / "run/request.json", b"{}")
     (config.workspace_dir / "link").symlink_to(config.root / "investorch.toml")
     (config.workspace_dir / "linked").symlink_to(config.state_dir, target_is_directory=True)
     os.mkfifo(config.workspace_dir / "named-pipe")
+    expected_state = await core.portfolios.get_state(item.id)
+    expected_ledger = await core.portfolios.list_ledger(item.id)
+    await core.service.stop()
     before = files_without_links(config.root)
     for skip in (True, False):
         output = tmp_path / f"core-{skip}.zip"
@@ -76,12 +80,13 @@ async def test_business_snapshot_excludes_private_files_and_restores_economics(t
         restored = tmp_path / f"restored-{skip}"
         restored.mkdir()
         assert api.restore_backup(output, restored) == manifest
-        opened = api.open_core(root=restored)
-        assert await opened.portfolios.get_state(item.id) == await core.portfolios.get_state(item.id)
-        assert await opened.portfolios.list_ledger(item.id) == await core.portfolios.list_ledger(item.id)
-        assert opened.config.backtest_artifact_dir.exists() is not skip
-        assert (opened.config.workspace_dir / "strategy.py").read_bytes() == b"pass"
-        assert not (opened.config.state_dir / "sessions.db").exists()
+        opened = api.AsyncClient(restored)
+        recovered = api.open_instance(restored)
+        assert await opened.portfolios.get_state(item.id) == expected_state
+        assert await opened.portfolios.list_ledger(item.id) == expected_ledger
+        assert recovered.backtest_artifact_dir.exists() is not skip
+        assert (recovered.workspace_dir / "strategy.py").read_bytes() == b"pass"
+        assert not (recovered.state_dir / "sessions.db").exists()
         assert before == files_without_links(config.root)
 
 
@@ -90,9 +95,10 @@ def files_without_links(root):
 
 
 def test_full_and_legacy_restore_preserve_their_own_configuration(tmp_path):
-    config = api.init_core(root=tmp_path / "app").config
+    config = api.init_core(root=tmp_path / "app")
     host = host_files(config)
-    api.reserve_workspace_path(config, "cache")
+    api.Client(config.root).settings.reserve_workspace_path("cache")
+    api.Client(config.root).service.stop()
     write(config.workspace_dir / "cache/blob")
     write(config.cnequity_config_path)
     before = files(config.root)
@@ -104,7 +110,7 @@ def test_full_and_legacy_restore_preserve_their_own_configuration(tmp_path):
         assert manifest["scope"] == "full" and manifest["sensitive_config_included"] == sensitive
         assert (destination / "mcp.toml").exists() == sensitive
         assert (PRIVATE in (destination / "investorch.toml").read_bytes()) == sensitive
-        restored = api.open_core(root=destination).config
+        restored = api.open_instance(root=destination)
         for name in ("skills.json", "sessions/example/01.jsonl", "harness.json", "workspace-exclusions.json"):
             assert (restored.state_dir / name).read_bytes() == (config.state_dir / name).read_bytes()
         with closing(sqlite3.connect(restored.state_dir / "sessions.db")) as db:
@@ -130,8 +136,9 @@ def test_full_and_legacy_restore_preserve_their_own_configuration(tmp_path):
 
 
 async def test_wal_backup_uses_committed_sidecar_without_touching_source(tmp_path):
-    core = api.init_core(root=tmp_path / "live")
-    db = core.config.portfolio_db
+    config = api.init_core(root=tmp_path / "live")
+    core = api.AsyncClient(config.root)
+    db = config.portfolio_db
     with closing(sqlite3.connect(db)) as connection:
         assert connection.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
         connection.execute("BEGIN")
@@ -139,19 +146,19 @@ async def test_wal_backup_uses_committed_sidecar_without_touching_source(tmp_pat
         item = await core.portfolios.create(name="WAL-only", base_currency="CNY")
         assert db.with_name("portfolio.db-wal").stat().st_size > 0
         copied = tmp_path / "offline"
-        shutil.copytree(core.config.root, copied, ignore=shutil.ignore_patterns("*-shm"))
+        shutil.copytree(core.root, copied, ignore=shutil.ignore_patterns("*-shm", ".investorch-service"))
     source = api.CoreConfig.load(copied)
     before = files(copied)
     with closing(sqlite3.connect(source.portfolio_db.as_uri() + "?immutable=1", uri=True)) as main:
         assert main.execute("SELECT count(*) FROM portfolios").fetchone() == (0,)
-    assert api.open_core(root=copied).config.portfolio_db == source.portfolio_db
+    assert api.open_instance(root=copied).portfolio_db == source.portfolio_db
     assert files(copied) == before
     output = tmp_path / "wal.zip"
     api.create_backup(source, output)
     assert files(copied) == before
     destination = tmp_path / "restored"
     api.restore_backup(output, destination)
-    assert (await api.open_core(root=destination).portfolios.get(item.id)) == item
+    assert (await api.AsyncClient(destination).portfolios.get(item.id)) == item
 
 
 @pytest.mark.parametrize(
@@ -171,14 +178,14 @@ async def test_wal_backup_uses_committed_sidecar_without_touching_source(tmp_pat
     ],
 )
 def test_invalid_job_reservation_cannot_hide_business_files(tmp_path, value):
-    config = api.init_core(root=tmp_path).config
+    config = api.init_core(root=tmp_path)
     with pytest.raises(api.BackupError):
-        api.reserve_workspace_path(config, value)
+        api.Client(config.root).settings.reserve_workspace_path(value)
     assert not (config.state_dir / "workspace-exclusions.json").exists()
 
 
 def test_errors_never_publish_or_overwrite(tmp_path, monkeypatch):
-    config = api.init_core(root=tmp_path / "app").config
+    config = api.init_core(root=tmp_path / "app")
     output = tmp_path / "archive.zip"
     write(output, b"existing")
     with pytest.raises(api.BackupError):
@@ -212,7 +219,7 @@ def test_errors_never_publish_or_overwrite(tmp_path, monkeypatch):
 
 
 def test_corrupt_archives_never_extract(tmp_path):
-    config = api.init_core(root=tmp_path / "app").config
+    config = api.init_core(root=tmp_path / "app")
     output = tmp_path / "archive.zip"
     api.create_backup(config, output)
     with zipfile.ZipFile(output) as archive:

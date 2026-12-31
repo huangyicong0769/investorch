@@ -1,3 +1,6 @@
+# /// script
+# dependencies = ["packaging==26.3"]
+# ///
 """Verify the two local release archives against their source checkout."""
 
 from __future__ import annotations
@@ -10,9 +13,21 @@ import io
 import tarfile
 import tomllib
 import zipfile
+from collections import Counter
 from pathlib import Path
 
+from packaging.metadata import Metadata
+from packaging.requirements import Requirement
+
 LICENSES = {"LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"}
+
+
+def check_dependencies(source, actual, expected):
+    found = Counter(actual)
+    if found != expected:
+        missing = list(map(str, (expected - found).elements()))
+        extra = list(map(str, (found - expected).elements()))
+        raise ValueError(f"{source} dependencies differ from pyproject.toml. Missing {missing}, unexpected {extra}")
 
 
 def main():
@@ -21,6 +36,7 @@ def main():
     folder = parser.parse_args().directory
     project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
     assert project["name"] == "investorch"
+    dependencies = Counter(map(Requirement, project["dependencies"]))
     stem = "investorch-" + project["version"]
     (wheel,) = folder.glob("*.whl")
     (source,) = folder.glob("*.tar.gz")
@@ -33,6 +49,8 @@ def main():
         metadata = {meta + path for path in ("WHEEL", "RECORD", "entry_points.txt", "METADATA")}
         assert len(names) == len(set(names))
         assert set(names) == modules.keys() | metadata | {meta + "licenses/" + name for name in LICENSES}
+        wheel_metadata = Metadata.from_email(archive.read(meta + "METADATA"))
+        check_dependencies("wheel METADATA", wheel_metadata.requires_dist or [], dependencies)
         for path, body in modules.items():
             assert archive.read(path) == body, path
         for path in LICENSES:
@@ -56,6 +74,10 @@ def main():
             "pyproject.toml.orig",
             "README.md",
         }
+        source_metadata = Metadata.from_email(archive.extractfile(files["PKG-INFO"]).read())
+        check_dependencies("sdist PKG-INFO", source_metadata.requires_dist or [], dependencies)
+        build_project = tomllib.load(archive.extractfile(files["pyproject.toml"]))["project"]
+        check_dependencies("sdist pyproject.toml", map(Requirement, build_project["dependencies"]), dependencies)
         for path, body in modules.items():
             assert archive.extractfile(files["src/" + path]).read() == body, path
         for path in LICENSES | {"README.md"}:

@@ -10,6 +10,7 @@ from decimal import Decimal
 import pytest
 
 from investorch import api
+from investorch import portfolio as storage
 
 
 def invoke(root, *args, body=None, status=0):
@@ -161,8 +162,8 @@ def test_economic_receipts_match_the_ledger_after_correction_and_transfers(tmp_p
 
 
 async def test_python_and_cli_exchange_ids_operation_pairs_and_exact_costs(tmp_path):
-    core = api.init_core(root=tmp_path)
-    operations = core.portfolios
+    api.init_core(root=tmp_path)
+    operations = api.AsyncClient(tmp_path).portfolios
     a = await operations.create(name="Duplicated", base_currency="CNY")
     b = await operations.create(name="Duplicated", base_currency="CNY")
     assert {x["portfolio_id"] for x in invoke(tmp_path, "list", "--query", "dup")["portfolios"]} == {a.id, b.id}
@@ -204,7 +205,8 @@ async def test_python_and_cli_exchange_ids_operation_pairs_and_exact_costs(tmp_p
 
 
 async def test_bad_or_incomplete_inputs_never_append(tmp_path):
-    ops = api.init_core(root=tmp_path).portfolios
+    api.init_core(root=tmp_path)
+    ops = api.AsyncClient(tmp_path).portfolios
     p = await ops.create(name="P", base_currency="CNY")
     for values in [
         [],
@@ -239,7 +241,8 @@ async def test_bad_or_incomplete_inputs_never_append(tmp_path):
 
 @pytest.mark.parametrize("options", [[], ["-u"]], ids=["buffered", "unbuffered"])
 async def test_lost_stdout_after_commit_requires_readback_without_repeating_the_write(tmp_path, options):
-    ops = api.init_core(root=tmp_path).portfolios
+    api.init_core(root=tmp_path)
+    ops = api.AsyncClient(tmp_path).portfolios
     portfolio = await ops.create(name="A", base_currency="CNY")
     reader, writer = os.pipe()
     os.close(reader)
@@ -277,7 +280,8 @@ async def test_lost_stdout_after_commit_requires_readback_without_repeating_the_
     ["opening_cash", "opening_position", "trade", "cash_flow", "income", "position_adjustment", "cash_adjustment"],
 )
 async def test_seven_ordinary_replacement_types(tmp_path, kind):
-    ops = api.init_core(root=tmp_path).portfolios
+    api.init_core(root=tmp_path)
+    ops = api.AsyncClient(tmp_path).portfolios
     p = await ops.create(name="P", base_currency="CNY")
     original = await ops.record_cash_flow(p.id, amount=Decimal("1"), source="fixture")
     symbol = {"code": "000001", "market": "SZ"}
@@ -318,10 +322,10 @@ async def test_seven_ordinary_replacement_types(tmp_path, kind):
 def test_archived_receipt_keeps_the_complete_historical_id(tmp_path):
     from datetime import UTC
 
-    core = api.init_core(root=tmp_path)
+    config = api.init_core(root=tmp_path)
     now = datetime.now(UTC)
     pid = "portfolio: legacy"
-    api.create_portfolio(core.config.portfolio_db, api.Portfolio(pid, "sample", "CNY", now, now))
+    storage.create_portfolio(config.portfolio_db, api.Portfolio(pid, "sample", "CNY", now, now))
     invoke(tmp_path, "archive", pid)
     error = invoke(tmp_path, "update", pid, "--name", "test", status=4)
     assert error["details"] == {"portfolio_id": pid}

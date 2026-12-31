@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from investorch import api as io
+from investorch import portfolio as storage
 
 
 @pytest.mark.parametrize(
@@ -20,7 +21,8 @@ from investorch import api as io
     ],
 )
 async def test_economic_instants_can_cross_the_limits_of_the_utc_calendar(tmp_path, first, second):
-    core = io.init_core(root=tmp_path)
+    config = io.init_core(root=tmp_path)
+    core = io.AsyncClient(tmp_path)
     ops = core.portfolios
     portfolio = await ops.create(name="Boundary", base_currency="CNY")
     await ops.record_cash_flow(
@@ -33,14 +35,15 @@ async def test_economic_instants_can_cross_the_limits_of_the_utc_calendar(tmp_pa
         effective_at=datetime.fromisoformat(first),
         source="fixture",
     )
-    assert io.rebuild_portfolio_projection(core.config.portfolio_db, portfolio.id).cash == {"CNY": Decimal(105)}
+    assert storage.rebuild_portfolio_projection(config.portfolio_db, portfolio.id).cash == {"CNY": Decimal(105)}
     assert [e.effective_at.isoformat() for e in await ops.list_ledger(portfolio.id)] == [second, first]
 
 
 async def test_fall_back_hour_uses_the_same_economic_order_before_and_after_reload(tmp_path):
-    core = io.init_core(root=tmp_path)
+    config = io.init_core(root=tmp_path)
+    core = io.AsyncClient(tmp_path)
     portfolio = await core.portfolios.create(name="DST", base_currency="CNY")
-    db = core.config.portfolio_db
+    db = config.portfolio_db
     zone = ZoneInfo("America/New_York")
     first = datetime(2026, 11, 1, 1, 50, tzinfo=zone, fold=0)
     second = datetime(2026, 11, 1, 1, 10, tzinfo=zone, fold=1)
@@ -68,16 +71,18 @@ async def test_fall_back_hour_uses_the_same_economic_order_before_and_after_relo
             io.CashFlow("CNY", Decimal(5)),
         ),
     ]
-    committed = io.append_ledger_operation(db, entries)[portfolio.id]
-    rebuilt = io.rebuild_portfolio_projection(db, portfolio.id)
+    committed = storage.append_ledger_operation(db, entries)[portfolio.id]
+    rebuilt = storage.rebuild_portfolio_projection(db, portfolio.id)
     assert committed.cash == rebuilt.cash == {"CNY": Decimal(105)}
-    ledger = io.list_ledger_entries(db, portfolio.id)
+    ledger = storage.list_ledger_entries(db, portfolio.id)
     assert [e.effective_at.isoformat() for e in ledger] == [first.isoformat(), second.isoformat()]
 
 
 @pytest.mark.parametrize("operation", ["rename", "cash"])
 async def test_cancelling_a_writer_cannot_release_the_next_mutation_early(tmp_path, monkeypatch, operation):
-    ops = io.init_core(root=tmp_path).portfolios
+    from investorch.application.portfolios import PortfolioOperations
+
+    ops = PortfolioOperations(config=io.init_core(root=tmp_path))
     portfolio = await ops.create(name="Original", base_currency="CNY")
     started, resume = threading.Event(), threading.Event()
     connect = sqlite3.connect
@@ -104,14 +109,16 @@ async def test_cancelling_a_writer_cannot_release_the_next_mutation_early(tmp_pa
         await asyncio.sleep(0)
         archive = asyncio.create_task(ops.archive(portfolio.id))
         pending.cancel()
-        await asyncio.sleep(0)
-        completed_early = pending.done()
+        # The trace callback holds the first writer before SQLite takes its lock.
+        # Give the archive a chance to finish while that write is still blocked.
+        early, _ = await asyncio.wait((pending, archive), timeout=0.5, return_when=asyncio.FIRST_COMPLETED)
     finally:
         resume.set()
     with pytest.raises(asyncio.CancelledError):
         await pending
     await archive
-    assert not completed_early
+    assert archive not in early, "Archive completed before the accepted write was released"
+    assert pending not in early, "Cancellation returned while the database writer was still active"
     stored = await ops.get(portfolio.id)
     assert stored.status is io.PortfolioStatus.ARCHIVED
     if operation == "rename":
@@ -121,10 +128,11 @@ async def test_cancelling_a_writer_cannot_release_the_next_mutation_early(tmp_pa
 
 
 async def test_async_portfolio_workflow(tmp_path):
-    core = io.init_core(root=tmp_path)
+    config = io.init_core(root=tmp_path)
+    core = io.AsyncClient(tmp_path)
     operations = core.portfolios
     money = Decimal
-    db = core.config.portfolio_db
+    db = config.portfolio_db
     first = await operations.create(name="one", base_currency="CNY", description="旧")
     second = await operations.create(name="two", base_currency="CNY")
     stock = io.InstrumentId("600000", "SH")
@@ -192,7 +200,7 @@ async def test_async_portfolio_workflow(tmp_path):
         ledger = await operations.list_ledger(portfolio.id)
         assert [x.sequence for x in ledger] == list(range(1, len(ledger) + 1))
         assert all((x.source, x.external_ref) == ("fixture", "statement#1") for x in ledger)
-        assert io.project_portfolio_with_attribution(portfolio, ledger) == io.get_portfolio_state_with_attribution(
+        assert io.project_portfolio_with_attribution(portfolio, ledger) == storage.get_portfolio_state_with_attribution(
             db, portfolio.id
         )
     new = await operations.update_metadata(first.id, description=None)
@@ -205,15 +213,16 @@ async def test_async_portfolio_workflow(tmp_path):
 
 
 async def test_account_locations_and_conflict(tmp_path):
-    core = io.init_core(root=tmp_path)
-    db = core.config.portfolio_db
+    config = io.init_core(root=tmp_path)
+    core = io.AsyncClient(tmp_path)
+    db = config.portfolio_db
     ops = core.portfolios
     portfolio = await ops.create(name="Mixed", base_currency="CNY")
     time = datetime.now(UTC)
-    io.create_broker(db, io.Broker("broker", "local", "Local", time, time))
+    storage.create_broker(db, io.Broker("broker", "local", "Local", time, time))
     for account, sequence in (("a", 1), ("b", 3)):
-        io.create_broker_account(db, io.BrokerAccount(account, "broker", account, account, "stock", time, time))
-        io.append_ledger_operation(
+        storage.create_broker_account(db, io.BrokerAccount(account, "broker", account, account, "stock", time, time))
+        storage.append_ledger_operation(
             db,
             [
                 io.LedgerEntry(
@@ -236,12 +245,20 @@ async def test_account_locations_and_conflict(tmp_path):
     with pytest.raises(io.PortfolioConflictError):
         await ops.record_cash_flow(portfolio.id, amount=Decimal("5"), source="test")
     assert len(await ops.list_ledger(portfolio.id)) == 3
-    assert io.get_portfolio_state_with_attribution(db, portfolio.id).aggregate.cash == {"CNY": Decimal("-15")}
+    assert storage.get_portfolio_state_with_attribution(db, portfolio.id).aggregate.cash == {"CNY": Decimal("-15")}
+    projected = await ops.get_state_with_attribution(portfolio.id)
+    assert set(projected.accounts) == {"a", "b"}
+    for account, balance in (("a", "-5"), ("b", "-10")):
+        state = await ops.get_account_state(portfolio.id, account)
+        assert state == io.PortfolioAccountState(portfolio.id, account, {}, {"CNY": Decimal(balance)})
+        assert projected.accounts[account] == state
 
 
 async def test_open_handle_does_not_reinitialize_a_deleted_database(tmp_path):
-    core = io.init_core(root=tmp_path)
-    core.config.portfolio_db.unlink()
+    config = io.init_core(root=tmp_path)
+    core = io.AsyncClient(tmp_path)
+    await core.service.start()
+    config.portfolio_db.unlink()
     with pytest.raises(io.PortfolioSchemaError):
         await core.portfolios.list()
-    assert not core.config.portfolio_db.exists()
+    assert not config.portfolio_db.exists()

@@ -4,7 +4,7 @@
 
 ## One root, separate settings
 
-The default root is `~/.investorch`. Select another instance with `--root /absolute/path` or `open_core(root=...)`. An empty root needs `investorch init`. For a custom layout, choose the relative directories when creating it.
+The default root is `~/.investorch`. Select another instance with `--root /absolute/path` or `Client(root=...)`. An empty root needs `investorch init`. For a custom layout, choose the relative directories when creating it.
 
 ```bash
 ROOT="$(mktemp -d)"
@@ -16,7 +16,7 @@ investorch config show portfolio_tools.default_ledger_limit --root "$ROOT" --jso
 investorch config reset portfolio_tools.default_ledger_limit --root "$ROOT" --json
 ```
 
-`config show` reports the configuration file, resolved paths and effective values. `config schema` is available before initialization. The `--value-json` argument is a JSON value. To store a path use `--value-json '"studies/runs"'`. The whole change must validate. A save preserves comments and rejects outside edits since the snapshot was read. Reopen a long-running client to pick up changed defaults.
+`config show` reports the configuration file, resolved paths and effective values. `config schema` is available before initialization. The `--value-json` argument is a JSON value. To store a path use `--value-json '"studies/runs"'`. The whole change must validate. A save preserves comments and rejects outside edits since the snapshot was read. Hot fields take effect on save. After an external edit run `investorch config reload --root "$ROOT" --json`. Validation covers the entire file. Failure leaves the active configuration intact. Changes to `paths.workspace`, `paths.state`, `backtest.use_cnequity`, `backtest.rqalpha_bundle_dir` and `cnequity.config_path` require a restart. Check `restart_required`. A path change never moves data.
 
 `core.toml` contains `format_version = 1` and only business settings. Omitted fields use the defaults below. Model connections, credentials, permissions, Session and MCP settings belong to the optional host. Normal business commands never read its `investorch.toml`. [Adoption](Upgrade.md) projects the old business values once. The host reads effective business values from Core.
 
@@ -29,6 +29,9 @@ investorch config reset portfolio_tools.default_ledger_limit --root "$ROOT" --js
 | `cnequity.config_path` | `configs/cnequity.toml` | Root. A reference to a separately managed provider file. |
 | `backtest.rqalpha_bundle_dir` | `.rqalpha/bundle` | Root. Native local market data. |
 | `backtest.artifact_dir` | `backtests` | Workspace. New folder per run. |
+| `backtest.max_workers` | 3 | Maximum active Workers, at least 1. |
+| `backtest.max_pending` | 100 | FIFO queue limit. Use 0 for immediate starts only. |
+| `backtest.python_executable` | `null` | Omit to use the service interpreter, or supply an absolute path to a prepared Python. |
 | `backtest.use_cnequity` | `false` | Optional overlay. Requires a compatible installation and provider configuration. |
 | `backtest.default_initial_cash` | 1000000 | Positive finite stock account cash. |
 | `backtest.inspect_max_symbols` | 1000 | Maximum symbols per inspection. |
@@ -39,6 +42,8 @@ The instance root can be a symbolic link. InvestOrch resolves it before interpre
 Avoid case and Unicode normalization aliases and reserved filenames. Moving either directory is an offline operation. Stop writers, preserve the entire instance and validate a separate copy with the new layout. The settings command refuses to move data.
 
 The optional `archive_exclusions` array remembers relative background job paths from an adopted instance. The host can reserve additional paths through Core, including temporary overrides. Core records those in `<state>/workspace-exclusions.json`. Keep private work separate from strategy files, saved results, `skills` and `MEMORY.md`. See [backup scope](Backup_and_Recovery.md).
+
+Compare the client, service and Worker with `service status` and `doctor`. An unseen Worker is `unprobed`. Install matching Core and strategy dependencies in the selected Python. Check the actual interpreter, Python, Core and RQAlpha versions on each task. An unavailable or incompatible interpreter fails the task without fallback. See [process trials and recovery](workers.md).
 
 ## Reproduce a backtest
 
@@ -63,7 +68,7 @@ For a zero-commission experiment with RQAlpha 6.4.2 defaults, set both `stock_co
 and `stock_min_commission` to zero. The inherited ETF commission profile rejects a zero rate with a
 positive minimum. The CLI includes the engine's reason and the saved run ID in the error receipt.
 
-A run writes `request.json`, `strategy.py`, `execution.log` and `diagnostics.json` under `<artifact_dir>/<run_id>`. The request identifies the engine, data source, relative source path, strategy SHA-256 and parameters sent by Core. Successful runs also save `summary.json` and the available portfolio, trades, account, positions and benchmark CSVs. Preserve the data vintage separately. Keep the source stable throughout execution because the engine still reads the original path. Logs and strategy files can contain private content.
+A run writes `request.json`, `strategy.py`, `execution.log` and `diagnostics.json` under `<artifact_dir>/<run_id>`. The request identifies the engine, data source, relative source path, strategy SHA-256 and parameters sent by Core. Successful runs also save `summary.json` and the available portfolio, trades, account, positions and benchmark CSVs. Preserve the data vintage separately. Submission pins the entry source, Core parameters and Worker interpreter, including for queued jobs. Reducing a limit leaves accepted jobs intact. The Worker executes the saved code with its original Workspace filename. Keep imported modules, resources, data and environments stable. `status.json` tracks each task. Preserve `.investorch-backtests.json` in the Workspace and prior output directories when changing the artifact path. Logs and strategy files can contain private content.
 
 ### Checking the engine
 

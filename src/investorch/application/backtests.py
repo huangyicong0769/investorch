@@ -1,4 +1,4 @@
-"""Synchronous backtest use cases shared by the library, CLI and optional clients."""
+"""Capture a request, run it once in a Worker and reopen Workspace artifacts."""
 
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ from typing import Any
 
 from investorch.backtest.errors import BacktestDataError
 from investorch.backtest.parameters import BacktestOverrides, resolve_backtest_parameters
-from investorch.config import CoreConfig
+from investorch.config import CoreConfig, write_private
+from investorch.config_schema import BacktestRuntimeConfig
 from investorch.filesystem import resolve_workspace_path
 
 _TABULAR_RESULTS = (
@@ -55,7 +56,7 @@ class BacktestOperations:
 
         return inspect_rqalpha_bundle(config.rqalpha_bundle_dir, symbols)
 
-    def run(
+    def prepare(
         self,
         strategy_path: str,
         start_date: str,
@@ -64,7 +65,7 @@ class BacktestOperations:
         benchmark: str | None = None,
         parameters: BacktestOverrides | None = None,
     ) -> dict[str, Any]:
-        """Run a Workspace strategy in this process. Keep its source stable until completion."""
+        """Resolve all Core defaults and copy the entry point before accepting work."""
         config = self._config.snapshot()
         runtime = resolve_backtest_parameters(config, parameters)
         workspace = config.workspace_dir
@@ -74,9 +75,6 @@ class BacktestOperations:
         cash = _validate_initial_cash(config["backtest.default_initial_cash"] if initial_cash is None else initial_cash)
         if benchmark is not None and not benchmark.strip():
             raise ValueError("benchmark must be a canonical RQAlpha order-book ID or null")
-
-        from investorch.backtest.execution_log import NativeExecutionLog
-        from investorch.backtest.runner import run_backtest as run_rqalpha_backtest
 
         source = strategy_file.read_bytes()
         strategy_sha256 = hashlib.sha256(source).hexdigest()
@@ -95,26 +93,44 @@ class BacktestOperations:
             "initial_cash": cash,
             "benchmark": benchmark,
             "runtime": runtime.model_dump(),
+            "submitted": {
+                "strategy_path": strategy_path,
+                "start_date": start_date,
+                "end_date": end_date,
+                "initial_cash": initial_cash,
+                "benchmark": benchmark,
+                "parameters": parameters.model_dump(exclude_unset=True) if parameters is not None else None,
+            },
         }
         result_dir = config.backtest_artifact_dir / run_id
         result_dir.mkdir(parents=True, exist_ok=False)
+        _write_json(result_dir / "request.json", request)
+        (result_dir / "strategy.py").write_bytes(source)
+        return request
+
+    def execute(self, request: dict[str, Any], source: bytes) -> None:
+        """Use exactly the verified input bytes at the original logical filename."""
+        from investorch.backtest.execution_log import NativeExecutionLog
+        from investorch.backtest.runner import run_backtest as run_rqalpha_backtest
+
+        config = self._config
+        workspace = config.workspace_dir
+        run_id = request["run_id"]
+        relative_strategy = request["strategy_path"]
+        result_dir = config.backtest_artifact_dir / run_id
         artifacts = {
             "result_dir": result_dir.relative_to(workspace).as_posix(),
             **{key: (result_dir / name).relative_to(workspace).as_posix() for key, name in _RUN_FILES.items()},
         }
-        _write_json(result_dir / "request.json", request)
-        (result_dir / "strategy.py").write_bytes(source)
         (result_dir / "execution.log").touch()
         execution_log = NativeExecutionLog(
             result_dir / "execution.log",
             secrets=config.secret_values(),
             preview_chars=config["backtest.max_log_preview_chars"],
         )
-        engine_runtime = None
 
         def save_engine_runtime(observed: dict) -> None:
             # RQAlpha discards module teardown results if the strategy fails.
-            nonlocal engine_runtime
             engine_runtime = _normalize_json(observed)
             path = result_dir / "engine_runtime.json"
             _write_json(path, engine_runtime)
@@ -124,12 +140,13 @@ class BacktestOperations:
         try:
             raw_result = run_rqalpha_backtest(
                 config=config,
-                strategy_file=strategy_file,
-                start_date=start,
-                end_date=end,
-                initial_cash=cash,
-                benchmark=benchmark,
-                runtime=runtime,
+                strategy_file=workspace / relative_strategy,
+                source=source,
+                start_date=date.fromisoformat(request["start_date"]),
+                end_date=date.fromisoformat(request["end_date"]),
+                initial_cash=request["initial_cash"],
+                benchmark=request["benchmark"],
+                runtime=BacktestRuntimeConfig.model_validate(request["runtime"]),
                 on_engine_init=save_engine_runtime,
                 execution_log=execution_log,
             )
@@ -157,24 +174,13 @@ class BacktestOperations:
         finally:
             _write_json(result_dir / "diagnostics.json", execution_log.diagnostics(status))
 
-        return {
-            "run_id": run_id,
-            "engine": "rqalpha",
-            "engine_version": engine_version,
-            "runtime": runtime.model_dump(),
-            "engine_runtime": engine_runtime,
-            "summary": summary,
-            "artifacts": artifacts,
-            "diagnostics": execution_log.diagnostics(status),
-        }
-
-    def show(self, run_id: str) -> dict[str, Any]:
+    def show(self, run_id: str, *, directory: Path | None = None, partial: bool = False) -> dict[str, Any]:
         """Read saved metadata without importing the engine or executing a strategy."""
         if not re.fullmatch(r"[0-9a-f]{32}", run_id):
             raise ValueError("run_id must be the 32-character hexadecimal ID returned by a backtest")
         config = self._config.snapshot()
         workspace = config.workspace_dir
-        folder = config.backtest_artifact_dir / run_id
+        folder = (directory or config.backtest_artifact_dir) / run_id
         if folder.is_symlink() or not folder.resolve().is_relative_to(workspace):
             raise BacktestDataError("Backtest directory must be inside the Workspace and cannot be a symlink")
         if not folder.is_dir():
@@ -204,13 +210,13 @@ class BacktestOperations:
             raise BacktestDataError("Invalid saved backtest request")
         # Releases predating execution logging wrote only successful runs. A
         # missing log and diagnostic pair carries no evidence of warning counts.
-        if ("diagnostics" in artifacts) != ("execution_log" in artifacts):
+        if not partial and ("diagnostics" in artifacts) != ("execution_log" in artifacts):
             raise BacktestDataError("Incomplete saved backtest diagnostics")
         diagnostics = _read_object(folder / "diagnostics.json") if "diagnostics" in artifacts else None
         if diagnostics is not None and diagnostics.get("status") not in ("completed", "failed"):
             raise BacktestDataError("Invalid saved backtest status")
         summary = _read_object(folder / "summary.json") if "summary" in artifacts else None
-        if summary is None and (diagnostics is None or diagnostics["status"] != "failed"):
+        if not partial and summary is None and (diagnostics is None or diagnostics["status"] != "failed"):
             raise BacktestDataError("Saved backtest lacks its summary")
         return {
             "run_id": run_id,
@@ -263,10 +269,8 @@ def _write_backtest_artifacts(
 
 
 def _write_json(path: Path, value: Any) -> None:
-    path.write_text(
-        json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    data = json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2, sort_keys=True)
+    write_private(path, (data + "\n").encode(), replace=True)
 
 
 def _resolve_strategy_path(workspace: Path, strategy_path: str) -> tuple[Path, str]:

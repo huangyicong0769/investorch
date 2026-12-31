@@ -4,6 +4,8 @@
 
 **Stop every writer first.** Close the Web UI, terminal clients, scripts and background tasks. Keep them stopped until backup finishes. ZIP files are unencrypted. Store them privately and keep an independent copy of the entire stopped root before an upgrade.
 
+Closing a client leaves Core running. Check the queue and arrange an authorized `service stop --wait` to drain jobs and writes. Creation, restore, initialization and migration never stop Core for you. Maintenance rejects a busy instance. Verifying a standalone ZIP needs no instance. Both archive scopes omit endpoints, credentials and logs under `.investorch-service`. The first business query on a restored copy starts its own service.
+
 ## Choose the scope
 
 | Contents | `investorch backup create` | `investorch-agent backup create` |
@@ -24,6 +26,8 @@ Keep data-provider credentials, the data vintage and `<state>/migration-archives
 In this example `ROOT` is an absolute path to an initialized, stopped instance. Choose a new output filename outside it. The destination parent must exist.
 
 ```bash
+investorch service status --root "$ROOT" --json
+investorch service stop --wait --root "$ROOT" --json
 SAVE="$(mktemp -d)"
 investorch backup create --root "$ROOT" --output "$SAVE/business.zip"
 investorch backup verify "$SAVE/business.zip"
@@ -38,6 +42,8 @@ Creation returns `path` and `manifest`. Check `format_version=2`, `scope=core`, 
 These commands require the optional host and existing host state. Review whether you need private configuration in the ZIP. The commands below keep the default redaction.
 
 ```bash
+investorch service status --root "$ROOT" --json
+investorch service stop --wait --root "$ROOT" --json
 SAVE="$(mktemp -d)"
 investorch-agent backup create --root "$ROOT" --output "$SAVE/full.zip"
 investorch backup verify "$SAVE/full.zip"

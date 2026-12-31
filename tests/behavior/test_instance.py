@@ -5,13 +5,22 @@ import sys
 
 import pytest
 
-from investorch.api import ConfigChangedError, ConfigError, CoreConfig, InstanceError, init_core, open_core
+from investorch.api import (
+    AsyncClient,
+    Client,
+    ConfigChangedError,
+    ConfigError,
+    CoreConfig,
+    InstanceError,
+    init_core,
+    open_instance,
+)
 
 
 def test_business_defaults_and_snapshot_isolation(tmp_path):
     root = tmp_path / "new"
     with pytest.raises(InstanceError):
-        open_core(root=root)
+        open_instance(root=root)
     assert not root.exists()
     core = init_core(root=root)
     assert {p.relative_to(root).as_posix() for p in root.rglob("*")} == {
@@ -20,7 +29,7 @@ def test_business_defaults_and_snapshot_isolation(tmp_path):
         "state/portfolio.db",
         "workspace",
     }
-    defaults = core.config.public()
+    defaults = core.public()
     assert set(defaults) == {"paths", "cnequity", "backtest", "portfolio_tools"}
     assert defaults["paths"] == {"state": "state", "workspace": "workspace"}
     assert defaults["portfolio_tools"] == {"default_ledger_limit": 200, "max_ledger_limit": 1000}
@@ -28,11 +37,11 @@ def test_business_defaults_and_snapshot_isolation(tmp_path):
     assert defaults["backtest"]["use_cnequity"] is False
     assert defaults["cnequity"]["config_path"] == "configs/cnequity.toml"
     assert stat.S_IMODE((root / "core.toml").stat().st_mode) == 0o600
-    assert stat.S_IMODE(core.config.portfolio_db.stat().st_mode) == 0o600
-    newer = core.settings.update_many({"portfolio_tools.default_ledger_limit": 42})
+    assert stat.S_IMODE(core.portfolio_db.stat().st_mode) == 0o600
+    newer = Client(root).settings.update_many({"portfolio_tools.default_ledger_limit": 42})
     assert newer["portfolio_tools.default_ledger_limit"] == 42
-    assert core.config["portfolio_tools.default_ledger_limit"] == 200
-    assert open_core(root=root).config.public() == newer.public()
+    assert core["portfolio_tools.default_ledger_limit"] == 200
+    assert open_instance(root=root).public() == newer.public()
 
 
 def test_concurrent_initializers_and_missing_database(tmp_path):
@@ -48,30 +57,34 @@ def test_concurrent_initializers_and_missing_database(tmp_path):
     for process in processes:
         result = json.loads(process.communicate(timeout=30)[0])
         assert result["ok"] and process.returncode == 0
-    path = open_core(root=root).config.portfolio_db
+    path = open_instance(root=root).portfolio_db
     path.unlink()
-    for action in (open_core, init_core):
+    for action in (open_instance, init_core):
         with pytest.raises(InstanceError):
             action(root=root)
     assert not path.exists()
 
 
 def test_custom_paths_config_and_outside_edits(tmp_path):
-    config = init_core(root=tmp_path, workspace="research/files", state="db").config
+    config = init_core(root=tmp_path, workspace="research/files", state="db")
     assert config.portfolio_db == tmp_path / "db" / "portfolio.db"
     file = config.root_config_path
     file.write_text(file.read_text() + "\n# private local comment\n")
-    client = open_core(root=tmp_path)
-    stale = open_core(root=tmp_path)
-    client.settings.update_many({"backtest.stock_t1": False, "backtest.slippage": 0.1})
+    client = Client(tmp_path)
+    stale = client.settings.snapshot()
+    saved = client.settings.update_many({"backtest.stock_t1": False, "backtest.slippage": 0.1})
+    assert saved["backtest.stock_t1"] is False
+    assert saved["backtest.slippage"] == 0.1
+    assert client.settings.snapshot().public() == saved.public()
     assert "# private local comment" in file.read_text()
     with pytest.raises(ConfigChangedError):
-        stale.settings.update_many({"backtest.stock_t1": True})
+        client.settings.update_many({"backtest.stock_t1": True}, expected=stale)
     with pytest.raises(ConfigError):
         client.settings.update_many({"backtest.stock_t1": "false"})
     with pytest.raises(ConfigError):
         client.settings.update_many({"paths.state": "new"})
-    assert CoreConfig.load(tmp_path)["backtest.stock_t1"] is False
+    assert CoreConfig.load(tmp_path).public() == saved.public()
+    assert client.settings.snapshot().public() == saved.public()
 
 
 @pytest.mark.parametrize("state", ["/absolute", "../outside", "workspace", "workspace/sub", "."])
@@ -94,7 +107,7 @@ def test_links_and_old_evidence_never_become_empty_instances(tmp_path):
     with pytest.raises(InstanceError):
         init_core(root=root)
     assert set(root.iterdir()) == {legacy}
-    assert init_core(root=root, from_config_only=True).config.workspace_dir == root / "old"
+    assert init_core(root=root, from_config_only=True).workspace_dir == root / "old"
 
 
 @pytest.mark.parametrize(
@@ -113,9 +126,11 @@ async def test_old_service_cannot_be_redirected_to_another_database(tmp_path):
 
     a = init_core(root=tmp_path / "a")
     b = init_core(root=tmp_path / "b")
-    original = a.config.state_dir
+    original = a.state_dir
+    a, b = AsyncClient(a.root), AsyncClient(b.root)
+    await a.service.start()
     original.rename(tmp_path / "safe")
-    original.symlink_to(b.config.state_dir, target_is_directory=True)
+    original.symlink_to(b.root / "state", target_is_directory=True)
     with pytest.raises(PortfolioSchemaError):
         await a.portfolios.create(name="wrong target", base_currency="CNY")
     with pytest.raises(PortfolioSchemaError):
@@ -128,7 +143,7 @@ def test_configuration_only_mode_never_falls_through_to_existing_storage(tmp_pat
     init_core(root=root)
     with pytest.raises(InstanceError, match="sole existing file"):
         init_core(root=root, from_config_only=True)
-    assert init_core(root=root).config.portfolio_db.is_file()
+    assert init_core(root=root).portfolio_db.is_file()
 
 
 def test_interrupted_publication_cleans_only_owned_empty_directories(tmp_path, monkeypatch):

@@ -4,7 +4,7 @@
 
 ## 实例与目录
 
-默认目录为 `~/.investorch`。命令行用 `--root /绝对路径` 选择实例，Python 使用 `open_core(root=...)`。全新实例用 `investorch init` 创建，工作区和状态目录可以在初始化时指定。
+默认目录为 `~/.investorch`。命令行用 `--root /绝对路径` 选择实例，Python 使用 `Client(root=...)`。全新实例用 `investorch init` 创建，工作区和状态目录可以在初始化时指定。
 
 ```bash
 ROOT="$(mktemp -d)"
@@ -16,7 +16,7 @@ investorch config show portfolio_tools.default_ledger_limit --root "$ROOT" --jso
 investorch config reset portfolio_tools.default_ledger_limit --root "$ROOT" --json
 ```
 
-`config show` 显示配置文件、解析后的路径和生效值。未初始化时也能用 `config schema` 查询配置约束。`--value-json` 接收一个 JSON 值，路径示例为 `--value-json '"studies/runs"'`。保存前校验整份配置，保留原注释。若读取后文件已被其他进程修改，保存会中止。长期运行的调用方应重新打开实例以采用新默认值。
+`config show` 显示配置文件、解析后的路径和生效值。未初始化时也能用 `config schema` 查询配置约束。`--value-json` 接收一个 JSON 值，路径示例为 `--value-json '"studies/runs"'`。保存前校验整份配置，保留原注释。若读取后文件已被其他进程修改，保存会中止。保存成功后，热更新字段立即生效。外部编辑后用 `investorch config reload --root "$ROOT" --json` 重新校验整份文件，失败时服务保留原有效值。`paths.workspace`、`paths.state`、`backtest.use_cnequity`、`backtest.rqalpha_bundle_dir` 和 `cnequity.config_path` 需要重启，查看 `restart_required`。更改路径不会搬迁文件。
 
 `core.toml` 使用 `format_version = 1`，只保存业务设置。未写入的字段采用下表默认值。模型、密钥、权限、会话与 MCP 设置由可选宿主管理。常规业务命令不读取 `investorch.toml`。[接管](Upgrade.zh-CN.md)只提取一次旧配置中的业务字段，以后宿主从 Core 读取生效值。
 
@@ -29,6 +29,9 @@ investorch config reset portfolio_tools.default_ledger_limit --root "$ROOT" --js
 | `cnequity.config_path` | `configs/cnequity.toml` | 相对实例根目录，指向单独管理的数据源配置 |
 | `backtest.rqalpha_bundle_dir` | `.rqalpha/bundle` | 相对实例根目录，保存原生本地行情 |
 | `backtest.artifact_dir` | `backtests` | 相对工作区，每次回测建立独立子目录 |
+| `backtest.max_workers` | 3 | 同时执行的 Worker 上限，至少 1。 |
+| `backtest.max_pending` | 100 | FIFO 等待上限，0 表示只接收能立即启动的任务。 |
+| `backtest.python_executable` | `null` | 省略时使用服务解释器。指定时使用已准备好的 Python 绝对路径。 |
 | `backtest.use_cnequity` | `false` | 使用可选数据源，需要另行安装并配置兼容版本 |
 | `backtest.default_initial_cash` | 1000000 | 股票账户初始现金，取有限正数 |
 | `backtest.inspect_max_symbols` | 1000 | 单次行情检查的标的数上限 |
@@ -39,6 +42,8 @@ investorch config reset portfolio_tools.default_ledger_limit --root "$ROOT" --js
 避免仅大小写或 Unicode 规范化形式不同的别名及保留文件名。移动目录要先停写，保存完整副本，在独立副本上核对新布局。`config set` 不负责搬迁数据。
 
 可选的 `archive_exclusions` 记录接管时提取的后台任务相对目录。宿主还可通过 Core 登记后续使用过的目录，包括临时覆盖值，保存在 `<state>/workspace-exclusions.json`。请把后台目录与策略、结果、`skills`、`MEMORY.md` 分开。详见[备份范围](Backup_and_Recovery.zh-CN.md)。
+
+用 `service status` 和 `doctor` 对照客户端、服务和 Worker。未探测时以 `unprobed` 标记。运行前为指定的 Python 安装同版本 Core 及策略依赖。请核对任务中的实际解释器、Python、Core 和 RQAlpha 版本。解释器不可用或版本不符会导致任务失败，不会自动切换环境。[进程试验及恢复规则](workers.md)说明了验证范围。
 
 ## 回测复现
 
@@ -59,4 +64,4 @@ investorch config reset portfolio_tools.default_ledger_limit --root "$ROOT" --js
 
 撮合以当日日线收盘价为基准，再应用滑点。滑点取值为 [0, 1)，其余费率、成本和乘数均非负。最低佣金设为零后仍有佣金乘数。`pit_tax=false` 使用固定税率，模拟零印花税可设 `tax_multiplier=0`。
 
-每次运行在 `<artifact_dir>/<run_id>` 下保存 `request.json`、`strategy.py`、`execution.log` 和 `diagnostics.json`。请求记录引擎、数据源、策略相对路径、源码 SHA-256 和生效参数。成功后另存 `summary.json`，以及引擎提供的组合、成交、账户、持仓和基准 CSV。行情版本需另行保留。引擎仍从原路径读取策略，请在运行结束前保持源码与行情不变。日志和策略文件可能含私人内容。
+每次运行在 `<artifact_dir>/<run_id>` 下保存 `request.json`、`strategy.py`、`execution.log` 和 `diagnostics.json`。请求记录引擎、数据源、策略相对路径、源码 SHA-256 和生效参数。成功后另存 `summary.json`，以及引擎提供的组合、成交、账户、持仓和基准 CSV。行情版本需另行保留。提交时固定入口源码、Core 参数和 Worker 解释器。排队后修改这些默认值只影响新提交。降低容量不会中止已接受的任务。Worker 按原 Workspace 路径执行已保存的源码，依赖模块、旁路文件、行情和环境由调用方保持稳定。`status.json` 保存任务状态。切换产物目录后保留 Workspace 中的 `.investorch-backtests.json` 及原目录，以便查回历史。日志和策略文件可能含私人内容。

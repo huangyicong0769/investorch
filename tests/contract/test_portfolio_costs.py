@@ -11,6 +11,7 @@ from itertools import permutations
 import pytest
 
 from investorch import api as io
+from investorch import portfolio as storage
 
 STOCK = io.InstrumentId("600000", "SH")
 AT = datetime(2026, 1, 5, 1, 30, tzinfo=UTC)
@@ -44,8 +45,8 @@ def test_selling_splits_the_total_cost_without_rounding_a_unit_price(reductions)
 
 @pytest.mark.parametrize("precision", [3, 6, 28, 38, 80])
 def test_money_is_exact_before_the_first_operation_and_only_rounded_for_display(tmp_path, precision):
-    db = io.init_core(root=tmp_path).config.portfolio_db
-    io.create_portfolio(db, PORTFOLIO)
+    db = io.init_core(root=tmp_path).portfolio_db
+    storage.create_portfolio(db, PORTFOLIO)
     ledger = [
         entry(1, io.CashFlow("CNY", D("1000.00000000000000000000000000001"))),
         entry(2, io.Trade(STOCK, io.TradeSide.BUY, D("3.000"), D("10.123"), D(".53"), D(".1"), D(".001"))),
@@ -56,9 +57,9 @@ def test_money_is_exact_before_the_first_operation_and_only_rounded_for_display(
         context.prec = precision
         context.rounding = ROUND_DOWN
         context.traps[Inexact] = context.traps[Rounded] = True
-        committed = io.append_ledger_operation(db, ledger)["p"]
-        io.init_portfolio_storage(db)
-        for state in (committed, io.get_portfolio_state(db, "p"), io.rebuild_portfolio_projection(db, "p")):
+        committed = storage.append_ledger_operation(db, ledger)["p"]
+        storage.init_portfolio_storage(db)
+        for state in (committed, storage.get_portfolio_state(db, "p"), storage.rebuild_portfolio_projection(db, "p")):
             assert state.cash == {"CNY": D("1078.00000000000000000000000000001")}
             holding = state.holdings[STOCK]
             assert holding.total_cost == D("20.66666666666666666666666667")
@@ -67,20 +68,20 @@ def test_money_is_exact_before_the_first_operation_and_only_rounded_for_display(
 
 @pytest.mark.parametrize("order", list(permutations("abc")))
 def test_account_totals_survive_reordering_reopening_and_validation(tmp_path, order):
-    db = io.init_core(root=tmp_path).config.portfolio_db
-    io.create_portfolio(db, PORTFOLIO)
-    io.create_broker(db, io.Broker("broker", "local", "Local", AT, AT))
+    db = io.init_core(root=tmp_path).portfolio_db
+    storage.create_portfolio(db, PORTFOLIO)
+    storage.create_broker(db, io.Broker("broker", "local", "Local", AT, AT))
     ledger = []
     for account in order:
-        io.create_broker_account(db, io.BrokerAccount(account, "broker", account, account, "stock", AT, AT))
+        storage.create_broker_account(db, io.BrokerAccount(account, "broker", account, account, "stock", AT, AT))
         opening = io.OpeningPosition(STOCK, D(300), D(90000 if account == "b" else 3001))
         ledger.append(entry(len(ledger) + 1, opening, account))
         ledger.append(entry(len(ledger) + 1, sell(100), account))
-    io.append_ledger_operation(db, ledger)
-    io.init_portfolio_storage(db)
-    read = io.get_portfolio_state_with_attribution(db, "p")
+    storage.append_ledger_operation(db, ledger)
+    storage.init_portfolio_storage(db)
+    read = storage.get_portfolio_state_with_attribution(db, "p")
     assert read == io.project_portfolio_with_attribution(PORTFOLIO, ledger)
-    assert read.aggregate == io.rebuild_portfolio_projection(db, "p")
+    assert read.aggregate == storage.rebuild_portfolio_projection(db, "p")
     assert read.aggregate.holdings[STOCK].exact_cost == Fraction(192004, 3)
     assert read.accounts["a"].holdings[STOCK].exact_cost == Fraction(6002, 3)
     # A rounded aggregate can look identical but lose a fraction of the cost.
@@ -89,7 +90,7 @@ def test_account_totals_survive_reordering_reopening_and_validation(tmp_path, or
             "UPDATE portfolio_holdings SET total_cost = ?", (str(read.aggregate.holdings[STOCK].total_cost),)
         )
     with pytest.raises(io.PortfolioSchemaError, match="projection mismatch"):
-        io.init_portfolio_storage(db)
+        storage.init_portfolio_storage(db)
 
 
 @pytest.mark.parametrize("quantity, remaining", [(300, 3000), (600, None)])
@@ -109,20 +110,22 @@ def test_transfer_out_splits_the_current_basis_even_if_the_recorded_amount_diffe
 
 
 def test_long_uninterrupted_position_survives_large_denominators(tmp_path):
-    db = io.init_core(root=tmp_path).config.portfolio_db
-    io.create_portfolio(db, PORTFOLIO)
+    db = io.init_core(root=tmp_path).portfolio_db
+    storage.create_portfolio(db, PORTFOLIO)
     ledger = [entry(1, io.OpeningPosition(STOCK, D(1000), D(10000)))]
     for i in range(5000):
         ledger.append(entry(len(ledger) + 1, io.Trade(STOCK, io.TradeSide.BUY, D(100), D(1000 + i % 13) / 100)))
         ledger.append(entry(len(ledger) + 1, sell(100)))
-    committed = io.append_ledger_operation(db, ledger)["p"]
+    committed = storage.append_ledger_operation(db, ledger)["p"]
     assert committed.holdings[STOCK].exact_cost.denominator > 10**4300
-    assert io.get_portfolio_state(db, "p") == committed
-    io.init_portfolio_storage(db)
+    assert storage.get_portfolio_state(db, "p") == committed
+    storage.init_portfolio_storage(db)
 
 
 async def portfolios(root):
-    ops = io.init_core(root=root).portfolios
+    from investorch.application.portfolios import PortfolioOperations
+
+    ops = PortfolioOperations(config=io.init_core(root=root))
     a = await ops.create(name="A", base_currency="CNY")
     b = await ops.create(name="B", base_currency="CNY")
     return ops, a, b
@@ -168,7 +171,7 @@ async def test_position_transfer_freezes_every_acquisition_at_its_proportional_w
     out, incoming = result.entries
     assert out.payload.transferred_cost == incoming.payload.transferred_cost == 3225
     assert out.payload.snapshot is None
-    saved = await io.open_core(root=tmp_path).portfolios.list_ledger(b.id)
+    saved = await io.AsyncClient(tmp_path).portfolios.list_ledger(b.id)
     assert saved == [incoming]
     assert saved[0].payload.snapshot.components() == {
         first.entry_id: (Fraction(375, 2), 1875),
@@ -287,8 +290,8 @@ async def test_sequence_conflict_recomputes_the_basis_inside_the_retry(tmp_path,
     def append(db, entries):
         attempts.append(entries)
         if len(attempts) == 1:
-            io.append_ledger_operation(db, [competing])
-        return io.append_ledger_operation(db, entries)
+            storage.append_ledger_operation(db, [competing])
+        return storage.append_ledger_operation(db, entries)
 
     monkeypatch.setattr(operations, "append_ledger_operation", append)
     receipt = await move(ops, a, b, 300, AT)
@@ -333,12 +336,12 @@ async def test_incoming_amount_alone_forms_one_exact_acquisition(tmp_path):
     from dataclasses import replace
 
     ops, a, b = await portfolios(tmp_path)
-    db = io.open_core(root=tmp_path).config.portfolio_db
+    db = io.open_instance(tmp_path).portfolio_db
     exact = Fraction(1, 3)
     payload = io.PositionTransfer(
         STOCK, io.TransferDirection.IN, D(1), D("0.3333333333333333333333333333"), exact_cost=exact
     )
-    io.append_ledger_operation(db, [replace(entry(1, payload), portfolio_id=a.id)])
+    storage.append_ledger_operation(db, [replace(entry(1, payload), portfolio_id=a.id)])
     assert (await ops.get_state(a.id)).holdings[STOCK].exact_cost == exact
     await move(ops, a, b, 1)
     saved = (await ops.list_ledger(b.id))[0].payload
@@ -349,7 +352,7 @@ async def test_corrupt_transfer_rows_fail_with_the_entry_identity(tmp_path):
     import json
 
     ops, a, b = await portfolios(tmp_path)
-    db = io.open_core(root=tmp_path).config.portfolio_db
+    db = io.open_instance(tmp_path).portfolio_db
     await buy(ops, a, 10, 10)
     await buy(ops, a, 10, 20)
     transfer = await move(ops, a, b, 10)
@@ -383,7 +386,7 @@ async def test_corrupt_transfer_rows_fail_with_the_entry_identity(tmp_path):
 
 async def test_second_insert_failure_rolls_back_both_ledger_entries_and_projections(tmp_path):
     ops, a, b = await portfolios(tmp_path)
-    db = io.open_core(root=tmp_path).config.portfolio_db
+    db = io.open_instance(tmp_path).portfolio_db
     first = await buy(ops, a, 600, 10)
     before = await ops.get_state(a.id)
     with closing(sqlite3.connect(db)) as connection, connection:
@@ -402,17 +405,17 @@ async def test_transfer_inherits_each_location_independently_and_rejects_ambigui
     from dataclasses import replace
 
     ops, a, b = await portfolios(tmp_path)
-    db = io.open_core(root=tmp_path).config.portfolio_db
-    io.create_broker(db, io.Broker("broker", "local", "Local", AT, AT))
+    db = io.open_instance(tmp_path).portfolio_db
+    storage.create_broker(db, io.Broker("broker", "local", "Local", AT, AT))
     for portfolio, account, cost in [(a, "left", 10), (b, "right", 20)]:
-        io.create_broker_account(db, io.BrokerAccount(account, "broker", account, account, "stock", AT, AT))
+        storage.create_broker_account(db, io.BrokerAccount(account, "broker", account, account, "stock", AT, AT))
         opening = entry(1, io.OpeningPosition(STOCK, D(5), D(cost)), account)
-        io.append_ledger_operation(db, [replace(opening, portfolio_id=portfolio.id, entry_id=f"e-{account}")])
+        storage.append_ledger_operation(db, [replace(opening, portfolio_id=portfolio.id, entry_id=f"e-{account}")])
     moved = await move(ops, a, b, 2)
     assert [item.broker_account_id for item in moved.entries] == ["left", "right"]
     assert moved.states[b.id].holdings[STOCK] == io.HoldingState(STOCK, D(7), D(24))
     extra = entry(3, io.CashFlow("CNY", D(-1)), "right")
-    io.append_ledger_operation(db, [replace(extra, portfolio_id=a.id)])
+    storage.append_ledger_operation(db, [replace(extra, portfolio_id=a.id)])
     with pytest.raises(io.PortfolioConflictError, match="ambiguous"):
         await move(ops, a, b, 1)
     assert (await ops.get_state(a.id)).holdings[STOCK].quantity == 3

@@ -5,8 +5,10 @@ from datetime import date
 from pathlib import Path
 from threading import Lock
 
-from rqalpha import run_file
+from rqalpha import main
+from rqalpha.utils.config import parse_config
 from rqalpha.utils.exception import CustomException, is_user_exc
+from rqalpha.utils.functools import clear_all_cached_functions
 from yaml import YAMLError
 
 from investorch.config import CoreConfig
@@ -18,8 +20,7 @@ from .execution_log import NativeExecutionLog
 from .parameters import resolve_backtest_parameters
 
 _COVERED_DATASETS = ("daily_bars", "adj_factors")
-# RQAlpha owns process-global Environment and function caches. run_file includes
-# config loading, analyser teardown/result construction, and final cleanup.
+# RQAlpha owns process-global Environment and function caches.
 _RQALPHA_LOCK = Lock()
 
 
@@ -56,10 +57,7 @@ def _strategy_failure(error: CustomException, config: CoreConfig) -> BacktestStr
     return BacktestStrategyError(f"Strategy error at {location}: {type(cause).__name__}: {message}")
 
 
-def _validate_input(strategy_file: Path, start_date: date, end_date: date, initial_cash: float) -> Path:
-    strategy_file = strategy_file.expanduser().resolve()
-    if not strategy_file.is_file():
-        raise FileNotFoundError(f"strategy file not found: {strategy_file}")
+def _validate_input(start_date: date, end_date: date, initial_cash: float) -> None:
     if start_date > end_date:
         raise ValueError("start_date must be on or before end_date")
     if (
@@ -69,7 +67,6 @@ def _validate_input(strategy_file: Path, start_date: date, end_date: date, initi
         or initial_cash <= 0
     ):
         raise ValueError("initial_cash must be greater than zero")
-    return strategy_file
 
 
 def _validate_cnequity_data(config_path: Path, start_date: date, end_date: date) -> None:
@@ -176,13 +173,14 @@ def run_backtest(
     benchmark: str | None,
     runtime: BacktestRuntimeConfig | None = None,
     *,
+    source: bytes,
     on_engine_init: Callable[[dict], None],
     execution_log: NativeExecutionLog | None = None,
 ) -> dict:
     config = config.snapshot()
     if runtime is None:
         runtime = resolve_backtest_parameters(config)
-    strategy_file = _validate_input(strategy_file, start_date, end_date, initial_cash)
+    _validate_input(start_date, end_date, initial_cash)
     use_cnequity = config["backtest.use_cnequity"]
     cnequity_config_path = config.cnequity_config_path
     rqalpha_bundle_path = config.rqalpha_bundle_dir
@@ -191,20 +189,25 @@ def run_backtest(
         _validate_cnequity_data(cnequity_config_path, start_date, end_date)
     with _RQALPHA_LOCK, execution_log.capture() if execution_log is not None else nullcontext():
         try:
-            return run_file(
-                str(strategy_file),
-                config=_build_rqalpha_config(
-                    runtime,
-                    cnequity_config_path,
-                    rqalpha_bundle_path,
-                    start_date,
-                    end_date,
-                    initial_cash,
-                    benchmark,
-                    use_cnequity,
-                    on_engine_init,
-                ),
+            options = _build_rqalpha_config(
+                runtime,
+                cnequity_config_path,
+                rqalpha_bundle_path,
+                start_date,
+                end_date,
+                initial_cash,
+                benchmark,
+                use_cnequity,
+                on_engine_init,
             )
+            # run_file reopens the entry twice. Supply its two stages with
+            # identical bytes while retaining the logical Workspace filename.
+            text = source.decode("utf-8")
+            options["base"]["strategy_file"] = str(strategy_file)
+            options["mod"]["investorch_runtime"]["entry_source"] = lambda: text
+            parsed = parse_config(options, source_code=text)
+            clear_all_cached_functions()
+            return main.run(parsed, source_code=text)
         except Exception as error:
             # Config parsing can fail before RQAlpha starts wrapping exceptions.
             cause = unwrap_backtest_error(error)

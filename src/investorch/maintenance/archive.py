@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 from investorch.config import FILENAME, ConfigError, CoreConfig
 from investorch.filesystem import identity, within
 from investorch.maintenance.instance import LEGACY_CONFIG
+from investorch.maintenance.lock import InstanceBusy, maintenance_lock
 from investorch.maintenance.scope import (
     EXCLUSIONS_FILE,
     BackupError,
@@ -97,6 +98,13 @@ def _validate_scope(manifest, archive, root: Path, layout, scope):
     saved = state + "/" + EXCLUSIONS_FILE
     jobs = reservations(config, archive.read(saved) if scope == "full" and saved in names else None)
     reserved = exclusions(config, jobs, full=scope == "full", exclude_artifacts=manifest["artifacts_excluded"])
+    if manifest["artifacts_excluded"]:
+        excluded = manifest.get("excluded", [])
+        if not isinstance(excluded, list) or not all(isinstance(item, dict) for item in excluded):
+            raise BackupError("Invalid artifact exclusions")
+        for item in excluded:
+            if item.get("reason") == "historical_backtest":
+                reserved[root / safe_path(item.get("path"))] = "historical_backtest"
     for name in names - allowed:
         path = root / name
         if scope == "full" and path.is_relative_to(root / layout["journals"]):
@@ -201,7 +209,10 @@ def verify_backup(path: str | Path) -> dict:
 
 def restore_backup(path: str | Path, destination: str | Path) -> dict:
     """Restore into a new or empty directory, leaving the archive and original root alone."""
-    dest = Path(destination).expanduser().resolve()
+    target = Path(destination).expanduser().absolute()
+    if target.is_symlink():
+        raise BackupError("Restore requires a non-linked destination")
+    dest = target.resolve()
     if dest.is_symlink() or (dest.exists() and (not dest.is_dir() or any(dest.iterdir()))):
         raise BackupError("A new or empty destination directory is required")
     if not dest.parent.is_dir():
@@ -210,7 +221,11 @@ def restore_backup(path: str | Path, destination: str | Path) -> dict:
         staging = Path(temp).resolve() / "instance"
         staging.mkdir(mode=0o700)
         manifest = _read(Path(path), staging, restoring=True)
-        if dest.is_symlink() or (dest.exists() and (not dest.is_dir() or any(dest.iterdir()))):
-            raise BackupError("The restore destination changed")
-        os.rename(staging, dest)
+        try:
+            with maintenance_lock(dest) if dest.is_dir() else nullcontext():
+                if dest.is_symlink() or (dest.exists() and (not dest.is_dir() or any(dest.iterdir()))):
+                    raise BackupError("The restore destination changed")
+                os.rename(staging, dest)
+        except InstanceBusy as exc:
+            raise BackupError(str(exc)) from exc
         return manifest

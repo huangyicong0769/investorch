@@ -4,8 +4,9 @@ from enum import Enum
 
 from rqalpha.const import INSTRUMENT_TYPE
 from rqalpha.core.events import EVENT
-from rqalpha.interface import AbstractMod
+from rqalpha.interface import AbstractMod, AbstractStrategyLoader
 from rqalpha.mod.rqalpha_mod_sys_transaction_cost.deciders import ETFTransactionCostDecider, StockTransactionCostDecider
+from rqalpha.utils.strategy_loader_help import compile_strategy
 
 # Only report the named simulation settings. An engine config can also hold
 # data service credentials, local paths and arbitrary third-party parameters.
@@ -71,8 +72,19 @@ def _etf_cost(decider):
     }
 
 
+class _SnapshotLoader(AbstractStrategyLoader):
+    def __init__(self, source, filename):
+        self._source = source
+        self._filename = filename
+
+    def load(self, scope):
+        return compile_strategy(self._source, self._filename, scope)
+
+
 class RuntimeObserver(AbstractMod):
     def start_up(self, env, mod_config):
+        env.set_strategy_loader(_SnapshotLoader(mod_config.entry_source(), env.config.base.strategy_file))
+
         def observe(event):
             mod_config.record(
                 {
