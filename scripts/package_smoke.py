@@ -24,7 +24,9 @@ def check_package() -> str:
     assert Path(investorch.__file__).resolve().parent == location
     assert location.parent.name == "site-packages" and not (location / "pyproject.toml").is_file()
     assert metadata["Name"] == "investorch" and metadata["Author"] == "InvestOrch contributors"
-    assert metadata["License-Expression"] == "Apache-2.0"
+    license_text = package.read_text("licenses/LICENSE")
+    expression = metadata["License-Expression"]
+    assert license_text and f"SPDX-License-Identifier: {expression}" in license_text.splitlines()
     assert set(metadata.get_all("License-File") or []) == {"LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"}
     urls = dict(value.split(", ", 1) for value in metadata.get_all("Project-URL") or [])
     homepage = "https://github.com/huangyicong0769/investorch"

@@ -37,4 +37,4 @@ The second entry leaves 8,975.00 CNY in cash and 100 shares with a total cost of
 
 Run `investorch version --json` for capabilities, `investorch portfolio --help` for commands and `investorch doctor --json` for business checks. The service serializes ledger and archive writes. A local shell has the user's file permissions. Confirm mutations and the execution of trusted Python in the calling host.
 
-See [0.5.0 changes](docs/releases/0.5.0.md), [tests](tests/README.md), [publishing](docs/Publishing.md), [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). RQAlpha and RQRisk have their own license terms.
+See [0.5.0 changes](docs/releases/0.5.0.md), [tests](tests/README.md), [publishing](docs/Publishing.md), [MITNC-1.1 license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). RQAlpha and RQRisk have their own license terms.

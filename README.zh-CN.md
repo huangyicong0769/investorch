@@ -37,4 +37,4 @@ investorch service stop --root "$ROOT" --json
 
 用 `investorch version --json` 查看能力，`investorch portfolio --help` 查看组合命令，`investorch doctor --json` 检查业务实例。服务在同一实例中依次处理归档、记账与元数据写入。本地 Shell 具有当前用户的文件权限，宿主应在写入或执行可信策略前取得确认。
 
-参见 [0.5.0 变更说明](docs/releases/0.5.0.zh-CN.md)、[测试](tests/README.md)、[发布](docs/Publishing.md)、[许可证](LICENSE)和[第三方声明](THIRD_PARTY_NOTICES.md)。RQAlpha 和 RQRisk 适用各自的许可条款。
+参见 [0.5.0 变更说明](docs/releases/0.5.0.zh-CN.md)、[测试](tests/README.md)、[发布](docs/Publishing.md)、[MITNC-1.1 许可证](LICENSE)和[第三方声明](THIRD_PARTY_NOTICES.md)。RQAlpha 和 RQRisk 适用各自的许可条款。

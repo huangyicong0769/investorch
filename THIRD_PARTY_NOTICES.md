@@ -1,6 +1,6 @@
 # Third-party notices
 
-InvestOrch's own code and documentation are licensed under [Apache-2.0](LICENSE). Runtime dependencies are installed as separate distributions. See the license files in the installed versions for their full terms.
+InvestOrch's own code and documentation are licensed under [MIT + No Capture (MITNC-1.1)](LICENSE). Runtime dependencies are installed as separate distributions. See the license files in the installed versions for their full terms.
 
 | Project | Use | License information |
 | --- | --- | --- |
